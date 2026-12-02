@@ -9,6 +9,8 @@ final class GuitarEditorTouchTests: XCTestCase {
         app.launch()
         let web = app.webViews
         XCTAssertTrue(web.staticTexts["17"].firstMatch.waitForExistence(timeout: 25))
+        web.staticTexts["17"].firstMatch.tap()
+        XCTAssertTrue(web.staticTexts["第 2 拍位 · 第 2 弦"].waitForExistence(timeout: 5))
         web.buttons["搜索技巧"].firstMatch.tap()
         let query = web.searchFields["搜索技巧名称或符号"].firstMatch
         XCTAssertTrue(query.waitForExistence(timeout: 5))
@@ -16,6 +18,7 @@ final class GuitarEditorTouchTests: XCTestCase {
         query.typeText("P.M.")
         let result = web.buttons["掌根闷音 P.M."].firstMatch
         XCTAssertTrue(result.waitForExistence(timeout: 5))
+        XCTAssertTrue(result.isEnabled)
         let image = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         image.name = "Technique-search-keyboard-mini"
         image.lifetime = .keepAlways
@@ -36,11 +39,15 @@ final class GuitarEditorTouchTests: XCTestCase {
         app.launch()
         let web = app.webViews
         XCTAssertTrue(web.staticTexts["17"].firstMatch.waitForExistence(timeout: 25))
+        web.staticTexts["17"].firstMatch.tap()
+        XCTAssertTrue(web.staticTexts["第 2 拍位 · 第 2 弦"].waitForExistence(timeout: 5))
         let undo = web.buttons["撤销"].firstMatch
         XCTAssertFalse(undo.isEnabled)
         web.buttons["效果"].firstMatch.tap()
-        let palmMute = web.buttons["掌根闷音 P.M."].firstMatch
+        // WebKit exposes aria-pressed technique controls as switches.
+        let palmMute = web.switches["掌根闷音 P.M."].firstMatch
         XCTAssertTrue(palmMute.waitForExistence(timeout: 5))
+        XCTAssertTrue(palmMute.isEnabled)
         palmMute.doubleTap()
         let name = web.staticTexts["掌根闷音 P.M."].firstMatch
         XCTAssertTrue(name.waitForExistence(timeout: 5))
