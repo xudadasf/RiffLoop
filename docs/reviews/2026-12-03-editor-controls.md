@@ -45,3 +45,9 @@ GP 主界面的“标记不同步”移至首页欢迎区右侧的“更多”�
 浏览器验证尺寸为 1133×744 与 744×1133；使用已安装 Chromium。真实 WKWebView 双击和原生素材列表的删除流程由 `GuitarEditorTouchTests`、`ScoreWorkspaceInteractionTests` 在 iPad 模拟器中验证；完整原生结果见对应提交的 [iOS CI](https://github.com/xudadasf/RiffLoop/actions/workflows/ios-ci.yml?query=branch%3Acodex%2Fipad-score-workspace)，不能以编译或浏览器通过代替。本轮尚未安装真机。
 
 候选 `b6d7680` 的原生回归已通过 GP 面板、首页异常报告、素材删除、区域交互、长按多选、摇杆及阶段连续输入。两项新增技巧测试尚未执行到技巧操作：打印的 SVG 品位字位于透明触控层下方，XCTest 的文字元素点击被判定为不可命中。测试沿用既有长按多选的实际坐标触控方式点选品位，并断言拍位和弦位后才操作技巧。WebKit 将带 `aria-pressed` 的技巧呈现为 Switch；名称提示继续查独立文字，防止误匹配技巧本身而假通过。
+
+随后 `49c0c0b` 的搜索、应用及一次撤销通过原生测试，但双击提示仍失败。录屏和 XCTest 合成事件确认点中了 PM 中心，触点起始相隔 250 ms；[单项诊断 46942586317](https://github.com/xudadasf/RiffLoop/actions/runs/46942586317) 进一步捕获到两次触控被合并为一次 `click(detail=2, pointerType=mouse)`，随后是 `dblclick`，没有第一次普通 click。旧实现将它排队为一次编辑，既没显示名称，又可能误加技巧。
+
+修复记录同一工具中间没有 click 的两次完整触控，用这份证据识别系统合并的双击；滑动、取消、多指、跨控件等操作会清除证据。普通 click 仍保留 300 ms 窗口，避免单纯依据 `detail=2` 把“第一次编辑已生效后再次单击取消”误当成双击。浏览器回归既重放实际 iOS 事件顺序，也保留真实触控、普通开关、撤销和滑动测试。临时原生事件探针已移除。
+
+原生双击可通过 `ios-gp-regression.yml` 的 `suite=editor-help` 单独验证并保留截图；默认的 GP 阶段验证入口保留。此单项检查不替代完整 `ios-ci.yml` 门禁。

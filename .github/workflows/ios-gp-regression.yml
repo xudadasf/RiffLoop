@@ -105,10 +105,6 @@ jobs:
         run: |
           mkdir -p TestArtifacts/Attachments
           xcrun xcresulttool export attachments --path TestArtifacts/GpStage.xcresult --output-path TestArtifacts/Attachments || true
-          CONTAINER="$(xcrun simctl get_app_container "$IPAD_DEVICE_ID" com.riffloop.prototype data 2>/dev/null)" || true
-          if [ -n "$CONTAINER" ] && [ -f "$CONTAINER/tmp/editor-touch-trace.jsonl" ]; then
-            cp "$CONTAINER/tmp/editor-touch-trace.jsonl" TestArtifacts/
-          fi
 
       - name: Extract concise test results
         if: always()
@@ -137,6 +133,5 @@ jobs:
             TestArtifacts/GpStage.xcresult
             TestArtifacts/GpStage-summary.log
             TestArtifacts/Attachments/
-            TestArtifacts/editor-touch-trace.jsonl
           if-no-files-found: warn
           retention-days: 14

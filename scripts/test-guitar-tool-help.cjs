@@ -16,8 +16,8 @@ async function point(locator){
 async function tap(page,locator){await locator.tap();}
 async function doubleTap(page,locator){
   const p=await point(locator);
-  // Two real touch taps produce compatibility clicks independently. Do not
-  // substitute a mouse dblclick, whose detail counter differs on iPad.
+  // Exercise actual browser touch input. Chromium commonly emits two clicks;
+  // the separate native-event replay below covers iOS coalescing them instead.
   await page.touchscreen.tap(p.x,p.y);
   await page.touchscreen.tap(p.x,p.y);
 }
@@ -86,6 +86,46 @@ async function capture(page,name){
     await page.waitForTimeout(420);
     assert.deepEqual(await snapshot(page),before,'Double-tap help must not add/remove a technique or undo entry');
     await capture(page,'technique-help-landscape.png');
+
+    // Observed iOS trace (6ab76b5): two touches coalesce into one mouse-like
+    // click(detail=2), followed by dblclick, with no first click. Keep this
+    // replay in addition to the real touchscreen and native iOS tests.
+    for(const ending of ['click','dblclick','pan','cancel']){
+      await tap(page,note(0));await hiddenHelp(page);
+      before=await snapshot(page);
+      await palm.evaluate((button,ending)=>{
+        const r=button.getBoundingClientRect();
+        const event={bubbles:true,cancelable:true,detail:2,clientX:r.left+r.width/2,clientY:r.top+r.height/2};
+        for(const id of [7101,7102]){
+          const pointer={...event,detail:0,pointerType:'touch',pointerId:id,isPrimary:true};
+          const touch=new Touch({identifier:id,target:button,clientX:event.clientX,clientY:event.clientY});
+          button.dispatchEvent(new PointerEvent('pointerdown',pointer));
+          button.dispatchEvent(new TouchEvent('touchstart',{bubbles:true,cancelable:true,touches:[touch],targetTouches:[touch],changedTouches:[touch]}));
+          if(id===7102&&ending==='pan'){
+            pointer.clientX+=30;
+            button.dispatchEvent(new PointerEvent('pointermove',pointer));
+          }
+          if(id===7102&&ending==='cancel'){
+            button.dispatchEvent(new PointerEvent('pointercancel',pointer));
+            button.dispatchEvent(new TouchEvent('touchcancel',{bubbles:true,cancelable:true,touches:[],targetTouches:[],changedTouches:[touch]}));
+            continue;
+          }
+          button.dispatchEvent(new PointerEvent('pointerup',pointer));
+          button.dispatchEvent(new TouchEvent('touchend',{bubbles:true,cancelable:true,touches:[],targetTouches:[],changedTouches:[touch]}));
+        }
+        if(ending!=='dblclick')button.dispatchEvent(new PointerEvent('click',{...event,pointerType:'mouse',pointerId:1}));
+        button.dispatchEvent(new MouseEvent('dblclick',event));
+      },ending);
+      await page.waitForTimeout(420);
+      const after=await snapshot(page);
+      const valid=ending==='click'||ending==='dblclick';
+      assert.deepEqual({visible:await page.locator('#toolHelp').isVisible(),
+        label:await page.locator('#toolHelp').textContent(),
+        changed:after.draft!==before.draft,addedUndo:after.undo-before.undo},
+      {visible:valid,label:'掌根闷音 P.M.',changed:false,addedUndo:0},
+      `iOS touch replay (${ending}) must not edit, and only two completed taps show help`);
+      if(valid)await expectHelp(page,palm);
+    }
 
     // Native touch pans/cancellations over a technique are not edit commands.
     const touch=await page.context().newCDPSession(page);
