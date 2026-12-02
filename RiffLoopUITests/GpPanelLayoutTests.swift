@@ -180,8 +180,8 @@ final class GpPanelLayoutTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(container.frame.maxY, deck.frame.minY - 20, "The panel should sit just above the deck", file: file, line: line)
         assertDisjoint(container.frame, deck.frame, "\(panel) / transport deck", file: file, line: line)
         assertDisjoint(container.frame, app.navigationBars.firstMatch.frame, "\(panel) / navigation", file: file, line: line)
-        XCTAssertTrue(element("gp.sync.mark").isHittable, "The sync marker must remain available", file: file, line: line)
-        for id in ["gp.status", "gp.sync.mark"] {
+        XCTAssertFalse(element("gp.sync.mark").exists, "Problem reporting belongs to the home menu", file: file, line: line)
+        for id in ["gp.status"] {
             XCTAssertTrue(element(id).exists, "Loaded GP must keep \(id)", file: file, line: line)
             assertInside(element(id).frame, viewport.frame, id, file: file, line: line)
             assertDisjoint(container.frame, element(id).frame, "\(panel) / \(id)", file: file, line: line)

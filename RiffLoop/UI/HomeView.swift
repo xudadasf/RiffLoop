@@ -35,6 +35,8 @@ struct HomeView: View {
     @StateObject private var practiceHistory = PracticeHistoryStore.shared
     @State private var signingStatus = SigningStatusSnapshot.current()
     @State private var diagnosticsPresented = false
+    @State private var reportingProblem = false
+    @State private var reportMessage: String?
     @State private var isSigningHelpPresented = false
     @StateObject private var externalOpen = ScoreExternalOpenCoordinator()
     @State private var importError: String?
@@ -53,9 +55,6 @@ struct HomeView: View {
                             externalOpen.openNext()
                         }
                     }
-                    Button { diagnosticsPresented = true } label: {
-                        Label("异常复现记录", systemImage: "waveform.path.ecg")
-                    }.accessibilityIdentifier("diagnostics.open")
                     continuePracticeCard
 
                     NavigationLink {
@@ -133,6 +132,11 @@ struct HomeView: View {
         )) {
             Button("好", role: .cancel) { importError = nil }
         } message: { Text(importError ?? "") }
+        .alert("异常报告", isPresented: Binding(
+            get: { reportMessage != nil }, set: { if !$0 { reportMessage = nil } }
+        )) {
+            Button("好", role: .cancel) { reportMessage = nil }
+        } message: { Text(reportMessage ?? "") }
     }
 
     private var welcomeHeader: some View {
@@ -150,6 +154,29 @@ struct HomeView: View {
             Text("本周已练习 \(formatPracticeDuration(practiceHistory.secondsThisWeek()))")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
+            Menu {
+                Button {
+                    reportingProblem = true
+                    Task {
+                        let recorded = await ReproductionRecorder.shared.reportProblem(source: "home_menu")
+                        reportMessage = recorded.message
+                        reportingProblem = false
+                    }
+                } label: { Label("报告异常", systemImage: "exclamationmark.bubble") }
+                .disabled(reportingProblem)
+                .accessibilityIdentifier("diagnostics.report")
+                Button { diagnosticsPresented = true } label: {
+                    Label("异常记录", systemImage: "waveform.path.ecg")
+                }
+                .accessibilityIdentifier("diagnostics.open")
+            } label: {
+                Image(systemName: "ellipsis.circle")
+                    .font(.title3)
+                    .foregroundStyle(.secondary)
+                    .frame(width: 44, height: 44)
+            }
+            .accessibilityLabel("更多")
+            .accessibilityIdentifier("home.more")
         }
     }
 

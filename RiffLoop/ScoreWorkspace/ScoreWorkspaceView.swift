@@ -123,6 +123,8 @@ struct ScoreWorkspaceView: View {
                             .disabled(model.isWorking)
                             .accessibilityIdentifier("workspace.delete.\(url.lastPathComponent)")
                     }
+                    // Keep deletion from activating the NavigationLink in the same List row.
+                    .buttonStyle(.borderless)
                 }
             }
         }

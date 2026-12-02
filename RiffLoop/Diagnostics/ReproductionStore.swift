@@ -92,6 +92,18 @@ struct ReproductionSession: Codable, Identifiable {
     var lastState: [String: String] = [:]
 }
 
+enum ReproductionReportResult: Equatable, Sendable {
+    case recorded, partial, failed
+
+    var message: String {
+        switch self {
+        case .recorded: "已标记异常，正在保留前后的操作、设置和最近练习现场。可在“异常记录”中查看和导出。"
+        case .partial: "已标记异常，但部分现场信息超出大小限制，记录中已注明缺失项。可在“异常记录”中查看和导出。"
+        case .failed: "异常记录未能写入，请稍后重试。"
+        }
+    }
+}
+
 /// Disk and hashing work never runs on the caller's (usually UI) thread.
 /// A separate material queue prevents a large video copy from blocking the journal.
 final class ReproductionStore: @unchecked Sendable {
@@ -110,6 +122,9 @@ final class ReproductionStore: @unchecked Sendable {
     private var checkpointStarted = 0.0
     private var recordingUntil = 0.0
     private var incidentMaterialNames = Set<String>()
+    private var recentGPState: ReproductionEvent?
+    private var recentPlayingGPState: ReproductionEvent?
+    private var recentGPSyncState: ReproductionEvent?
     private var lastArchivedSequence = 0
     private var part = 0
     private var partBytes = 0
@@ -197,6 +212,57 @@ final class ReproductionStore: @unchecked Sendable {
         let date = Date()
         let uptime = uptimeClock()
         io.async { self.writeEvent(kind, name, details, date: date, uptime: uptime) }
+    }
+
+    /// A report made after leaving practice keeps the last observed GP state as
+    /// historical evidence, with its original timestamp and exact load identity.
+    func reportProblem(source: String) async -> ReproductionReportResult {
+        let date = Date()
+        let uptime = uptimeClock()
+        return await withCheckedContinuation { continuation in
+            io.async {
+                guard let session = self.session else { continuation.resume(returning: .failed); return }
+                let current = self.boundedReportState(self.context)
+                var details = ["source": source, "reportedScreen": self.context["screen"] ?? "unknown"]
+                if !current.omitted.isEmpty { details["omittedStateKeys"] = self.encoded(current.omitted) }
+                if let state = self.recentGPState {
+                    details["recentGPState"] = self.encoded(state)
+                    if let file = state.state["gp.currentFileName"] {
+                        details["file"] = (try? JSONDecoder().decode(String.self, from: Data(file.utf8))) ?? file
+                    }
+                }
+                if let state = self.recentPlayingGPState { details["recentPlayingGPState"] = self.encoded(state) }
+                if let state = self.recentGPSyncState, let recent = self.recentGPState,
+                   self.sameGPIdentity(state.state, recent.state) { details["recentGPSyncState"] = self.encoded(state) }
+                let partial = !current.omitted.isEmpty || self.recentGPState?.details["omittedStateKeys"] != nil
+                    || self.recentPlayingGPState?.details["omittedStateKeys"] != nil
+                    || (details["recentGPSyncState"] != nil && self.recentGPSyncState?.details["omittedStateKeys"] != nil)
+                self.writeEvent("incident", "user.marked_problem", details, date: date, uptime: uptime, state: current.state)
+                continuation.resume(returning: self.session?.recordingErrors == session.recordingErrors
+                    ? (partial ? .partial : .recorded) : .failed)
+            }
+        }
+    }
+
+    /// Keep report snapshots below the journal's per-event limit, including
+    /// JSON escaping. Oversized settings stay explicitly incomplete, never truncated JSON.
+    private func boundedReportState(_ state: [String: String]) -> (state: [String: String], omitted: [String]) {
+        let priority = ["screen", "panel", "gp.currentFileName", "gp.scoreLoadID", "gp.sourceDigest", "gp.loadID",
+                        "gp.position", "gp.isPlaying", "gp.loopRange", "gp.stagesEnabled", "gp.stageIndex",
+                        "gp.stageBpm", "gp.stageRemaining", "audioRoute", "audioOutputLatency", "audioSampleRate"]
+        var result: [String: String] = [:], omitted: [String] = []
+        var bytes = 2
+        for key in priority + state.keys.filter({ !priority.contains($0) }).sorted() {
+            guard let value = state[key] else { continue }
+            let size = (try? JSONEncoder().encode([key: value]).count) ?? 32_001
+            if bytes + size <= 32_000 { result[key] = value; bytes += size }
+            else { omitted.append(key) }
+        }
+        return (result, omitted)
+    }
+
+    private func sameGPIdentity(_ first: [String: String], _ second: [String: String]) -> Bool {
+        ["gp.currentFileName", "gp.scoreLoadID", "gp.sourceDigest"].allSatisfy { first[$0] == second[$0] }
     }
 
     func phase(_ phase: String) {
@@ -305,14 +371,40 @@ final class ReproductionStore: @unchecked Sendable {
 
     private func directory(_ id: String) -> URL { root.appendingPathComponent(id, isDirectory: true) }
 
-    private func writeEvent(_ kind: String, _ name: String, _ details: [String: String], date: Date = Date(), uptime capturedUptime: Double? = nil) {
+    private func writeEvent(_ kind: String, _ name: String, _ details: [String: String], date: Date = Date(), uptime capturedUptime: Double? = nil,
+                            state reportState: [String: String]? = nil) {
         let uptime = capturedUptime ?? uptimeClock()
         guard var current = session else { return }
         current.lastSequence += 1
         current.lastState = context
         if kind == "incident" { current.incidents += 1 }
         var event = ReproductionEvent(sequence: current.lastSequence, date: date, elapsed: max(0, uptime - origin),
-            kind: kind, name: name, details: details, state: context)
+            kind: kind, name: name, details: details, state: reportState ?? context)
+        if name == "gp.state", let file = context["gp.currentFileName"], file != "null", !file.isEmpty,
+           let load = context["gp.scoreLoadID"], !load.isEmpty {
+            if let previous = recentGPState, !sameGPIdentity(previous.state, context) {
+                recentPlayingGPState = nil
+            }
+            if let sync = recentGPSyncState, !sameGPIdentity(sync.state, context) { recentGPSyncState = nil }
+            let retained = boundedReportState(context.filter {
+                    $0.key.hasPrefix("gp.") || $0.key.hasPrefix("audio") || ["screen", "panel", "orientation", "thermal"].contains($0.key)
+                })
+            let snapshot = ReproductionEvent(sequence: event.sequence, date: event.date, elapsed: event.elapsed,
+                kind: kind, name: name, details: retained.omitted.isEmpty ? [:] : ["omittedStateKeys": encoded(retained.omitted)],
+                state: retained.state)
+            recentGPState = snapshot
+            if context["gp.isPlaying"] == "true" { recentPlayingGPState = snapshot }
+        }
+        if name == "gp.bridge.reproductionSync", let body = details["body"],
+           let json = try? JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any],
+           let load = json["scoreLoadID"] as? String, !load.isEmpty, load == context["gp.scoreLoadID"] {
+            let identity = context.filter { ["gp.currentFileName", "gp.scoreLoadID", "gp.sourceDigest"].contains($0.key) }
+            let snapshot = ReproductionEvent(sequence: event.sequence, date: event.date, elapsed: event.elapsed,
+                kind: kind, name: name, details: details, state: identity)
+            recentGPSyncState = ((try? JSONEncoder().encode(snapshot).count) ?? 32_001) <= 32_000 ? snapshot
+                : ReproductionEvent(sequence: event.sequence, date: event.date, elapsed: event.elapsed,
+                    kind: kind, name: name, details: ["omittedStateKeys": encoded(["body"])], state: identity)
+        }
         var bytes = (try? JSONEncoder().encode(event).count) ?? 0
         if bytes > 256_000 {
             current.recordingErrors += 1
@@ -556,6 +648,7 @@ final class ReproductionStore: @unchecked Sendable {
         var text = "# RiffLoop 异常复现包\n\n会话：\(id)\n版本：\(manifest.environment["version"] ?? "unknown")\n"
         text += "\n素材检查：\(incomplete.isEmpty ? "已收集素材校验通过" : "不完整，见 manifest.json 的 materials.status")"
         text += "\n轮转丢弃事件：\(manifest.droppedEvents)；记录错误：\(manifest.recordingErrors)\n"
+        text += "\n手动报告的 recentGPState / recentPlayingGPState / recentGPSyncState 是带原始时间、载入 ID 和素材 SHA256 的历史快照，不代表报告时仍在播放。omittedStateKeys 列出的信息因大小限制未完整收集；报告前超过保留窗口的操作不能从快照还原。\n"
         text += "\n## 重放方法\n\n只保留异常前最多 60 秒（最多 512 KB）及异常后 15 秒；sequence 的间隔可能是正常片段被省略。\n\n1. 使用 environment 中同版本的 App 和尽量相同的系统、屏幕及音频路由。\n2. 把 materials 中素材导入对应文件库，按 SHA256 核对，恢复首次动作的 state/profile 设置。\n3. 按下表顺序操作，elapsed 秒保留相对间隔；对照 result/event 确认结果。\n4. 在 incident 或有 begin 没有 result 的位置重点重复，系统报告按内部时间戳关联。\n\n这是可核对的人工重放步骤，不是自动执行脚本。系统调度、后台中断和线程竞争可能无法每次重现。音频硬件、未完成的操作、素材缺失、日志轮转或输入采样会降低复现完整度。\n\n## 操作与结果\n\n"
         for event in events {
             text += String(format: "[%06d +%.3fs] %@ %@\n", event.sequence, event.elapsed, event.kind, event.name)

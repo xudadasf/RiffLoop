@@ -2,6 +2,12 @@ const assert=require('node:assert/strict'),http=require('node:http'),fs=require(
 const pw=require(process.env.RIFFLOOP_PLAYWRIGHT||'playwright');
 const root=path.resolve(__dirname,'../RiffLoop/Resources'),schema=require('../RiffLoop/Resources/ScoreEditor/techniques.json'),edit=require('../RiffLoop/Resources/ScoreEditor/editor-state.js');
 const fixture={version:3,title:'触屏编辑测试',tempo:70,numerator:4,denominator:4,tuning:[40,45,50,55,59,64],capo:0,program:27,bars:[{...edit.bar(),beats:[edit.beat(),edit.beat(),edit.beat(),edit.beat()]}]};
+// A single tool activation waits for the touch double-tap window; the real
+// browser events and delayed production action still run before assertions.
+async function activateTool(locator,method='click'){
+  await locator[method]();
+  await locator.page().waitForFunction(()=>!toolHelp.pending);
+}
 async function capture(page,name){
   if(!process.env.RIFFLOOP_SCREENSHOT_DIR)return;
   await fs.mkdir(process.env.RIFFLOOP_SCREENSHOT_DIR,{recursive:true});
@@ -29,7 +35,7 @@ async function expectTimingLines(page,invalid){
 async function checkControls(page){
   const issues=await page.evaluate(()=>{
     const issues=[];
-    for(const tab of document.querySelectorAll('#toolTabs button')){
+    for(const tab of document.querySelectorAll('#toolTabs button[role=tab]')){
       tab.click();
       for(const b of document.querySelectorAll('button')){
         if(!b.getClientRects().length||b.matches('.scoreTarget'))continue;
@@ -54,8 +60,10 @@ const reviewPage=await browser.newPage({viewport:{width:1133,height:744},hasTouc
 await reviewPage.addInitScript(()=>{window.requests=[];window.webkit={messageHandlers:{guitarEditor:{postMessage:m=>requests.push(m)}}};});
 await reviewPage.goto(page.url());
 const frame=(id,n)=>({name:'review.pdf',digest:'a'.repeat(64),page:n,region:{id,x:.05,y:.1,width:.9,height:.2}});
-const reviewDraft={...fixture,bars:[{...fixture.bars[0],source:frame('one',0)},{...fixture.bars[0],source:frame('two',1)},fixture.bars[0]]};
+const reviewDraft={...fixture,bars:[{...fixture.bars[0],review:['待核对节奏'],source:frame('one',0)},{...fixture.bars[0],source:frame('two',1)},fixture.bars[0]]};
 await reviewPage.evaluate(({draft,schema})=>loadGuitarDraft(draft,schema),{draft:reviewDraft,schema});
+assert.equal(await reviewPage.locator('#status').textContent(),'','Review flags do not create a permanent instruction banner');
+assert.equal(await reviewPage.locator('#status').evaluate(el=>el.getBoundingClientRect().height),0);
 await reviewPage.locator('#source').click();
 const currentToken=()=>reviewPage.evaluate(()=>requests.filter(m=>m.action==='source').at(-1).token);
 const firstToken=await currentToken();
@@ -70,6 +78,14 @@ for(const [width,height] of [[1133,744],[744,1133]]){
   await reviewPage.setViewportSize({width,height});
   const bounds=await reviewPage.evaluate(()=>[document.querySelector('#reference').getBoundingClientRect().bottom,document.querySelector('#scoreViewport').getBoundingClientRect().top]);
   assert.ok(bounds[0]<=bounds[1]+1,'Reference must leave a separate editable viewport');
+  const layout=await reviewPage.evaluate(()=>({
+    referenceTop:document.querySelector('#reference').getBoundingClientRect().top,
+    toolbarBottom:document.querySelector('.documentTools').getBoundingClientRect().bottom,
+    statusHeight:document.querySelector('#status').getBoundingClientRect().height
+  }));
+  assert.equal(layout.statusHeight,0,'Opening the reference does not restore the yellow band');
+  assert.ok(layout.referenceTop>=layout.toolbarBottom&&layout.referenceTop<=layout.toolbarBottom+12,
+    'The reference starts just beneath the toolbar, reclaiming the old instruction area');
 }
 await reviewPage.locator('#next').click();
 assert.equal(await reviewPage.locator('#sourceLabel').textContent(),'此小节没有对应原图');
@@ -86,7 +102,7 @@ await expectTimingLines(reviewPage,[0,1]);
 await reviewPage.locator('#barChoice').selectOption('0');
 assert.match(await reviewPage.locator('#timing').textContent(),/3 \/ 4 拍 · 时值未齐/);
 await reviewPage.locator('#tab-beat').tap();
-await reviewPage.locator('#fill').tap();
+await activateTool(reviewPage.locator('#fill'),'tap');
 await expectTimingLines(reviewPage,[1]);
 await reviewPage.locator('#undo').tap();
 await expectTimingLines(reviewPage,[0,1]);
@@ -94,7 +110,7 @@ await reviewPage.locator('#redo').tap();
 await expectTimingLines(reviewPage,[1]);
 await reviewPage.locator('#barChoice').selectOption('1');
 assert.match(await reviewPage.locator('#timing').textContent(),/5 \/ 4 拍 · 时值未齐/);
-await reviewPage.locator('#deleteBeat').tap();
+await activateTool(reviewPage.locator('#deleteBeat'),'tap');
 await expectTimingLines(reviewPage,[]);
 await reviewPage.close();
 // The native bridge loads the draft asynchronously. Static HTML controls must
@@ -114,28 +130,28 @@ await page.waitForFunction(()=>scoreEditor.api.renderer.boundsLookup.findBeats(s
 const staffHead=await page.evaluate(()=>{const b=scoreEditor.score.tracks[0].staves[0].bars[0].voices[0].beats[0],bounds=scoreEditor.api.renderer.boundsLookup.findBeats(b).filter(b=>b.notes?.length).sort((a,b)=>a.barBounds.visualBounds.y-b.barBounds.visualBounds.y)[0].notes[0].noteHeadBounds,r=document.querySelector('#engraving').getBoundingClientRect();return {x:r.left+bounds.x+bounds.w/2,y:r.top+bounds.y+bounds.h/2};});
 await page.mouse.click(staffHead.x,staffHead.y);assert.deepEqual(await page.evaluate(()=>[session.beat,session.string,session.currentNote?.fret]),[0,2,13],'Single tapping the staff still selects its TAB note');
 assert.equal(await page.locator('.sidebar #insertMenu, .sidebar #appliedTechniques').count(),0);
-await page.locator('#tab-beat').click();await page.locator('#insertBefore').click();assert.equal(await page.evaluate(()=>session.currentBar.beats.length),5);assert.equal(await page.evaluate(()=>session.currentNote.fret),null);await page.getByRole('button',{name:'8',exact:true}).click();assert.deepEqual(await page.evaluate(()=>session.currentBar.beats.slice(0,2).map(b=>b.notes[0].fret)),[8,13]);await page.locator('#undo').click();await page.locator('#undo').click();assert.equal(await page.evaluate(()=>session.currentBar.beats.length),4);await page.locator('#redo').click();assert.equal(await page.evaluate(()=>session.currentBar.beats.length),5);await page.locator('#undo').click();
-await page.locator('#insertRestBefore').click();assert.equal(await page.evaluate(()=>session.currentBeat.notes.length),0);assert.equal(await page.evaluate(()=>session.currentBar.beats[1].notes[0].fret),13);await page.locator('#undo').click();
-await page.locator('#techniques').click();await page.getByRole('button',{name:'掌根闷音 P.M.',exact:true}).click();assert.equal(await page.locator('#panel').evaluate(e=>e.open),false,'Common techniques leave the score available');
-assert.equal(await page.evaluate(()=>session.currentNote.effects.isPalmMute),1);await page.getByRole('button',{name:'掌根闷音 P.M.',exact:true}).click();assert.equal(await page.evaluate(()=>session.currentNote.effects.isPalmMute),0);await page.getByRole('button',{name:'掌根闷音 P.M.',exact:true}).click();
-await page.locator('#tab-note').click();await page.getByRole('button',{name:'全音推弦',exact:true}).click();
+await page.locator('#tab-beat').click();await activateTool(page.locator('#insertBefore'),'click');assert.equal(await page.evaluate(()=>session.currentBar.beats.length),5);assert.equal(await page.evaluate(()=>session.currentNote.fret),null);await page.getByRole('button',{name:'8',exact:true}).click();assert.deepEqual(await page.evaluate(()=>session.currentBar.beats.slice(0,2).map(b=>b.notes[0].fret)),[8,13]);await page.locator('#undo').click();await page.locator('#undo').click();assert.equal(await page.evaluate(()=>session.currentBar.beats.length),4);await page.locator('#redo').click();assert.equal(await page.evaluate(()=>session.currentBar.beats.length),5);await page.locator('#undo').click();
+await activateTool(page.locator('#insertRestBefore'),'click');assert.equal(await page.evaluate(()=>session.currentBeat.notes.length),0);assert.equal(await page.evaluate(()=>session.currentBar.beats[1].notes[0].fret),13);await page.locator('#undo').click();
+await page.locator('#techniques').click();await activateTool(page.getByRole('button',{name:'掌根闷音 P.M.',exact:true}),'click');assert.equal(await page.locator('#panel').evaluate(e=>e.open),false,'Common techniques leave the score available');
+assert.equal(await page.evaluate(()=>session.currentNote.effects.isPalmMute),1);await activateTool(page.getByRole('button',{name:'掌根闷音 P.M.',exact:true}),'click');assert.equal(await page.evaluate(()=>session.currentNote.effects.isPalmMute),0);await activateTool(page.getByRole('button',{name:'掌根闷音 P.M.',exact:true}),'click');
+await page.locator('#tab-note').click();await activateTool(page.getByRole('button',{name:'全音推弦',exact:true}),'click');
 assert.equal(await page.evaluate(()=>session.currentNote.bend.length),2);
-await page.locator('#appliedTechniques').click();assert.equal(await page.locator('[data-applied="note:isPalmMute"]').count(),1);
+await activateTool(page.locator('#appliedTechniques'),'click');assert.equal(await page.locator('[data-applied="note:isPalmMute"]').count(),1);
 await page.locator('[data-applied="note:bend"]').getByRole('button',{name:'修改',exact:true}).click();
 await page.getByLabel('控制点 2 变化半音',{exact:true}).fill('1.5');await page.getByLabel('控制点 2 变化半音',{exact:true}).press('Tab');assert.equal(await page.evaluate(()=>session.currentNote.bend[1].value),3);
 await page.getByRole('button',{name:'添加控制点',exact:true}).click();assert.equal(await page.evaluate(()=>session.currentNote.bend.length),3);
 await capture(page,'curve-editor.png');
 await page.getByRole('button',{name:'全音',exact:true}).click();assert.equal(await page.getByLabel('控制点 2 变化半音',{exact:true}).inputValue(),'2','Preset refreshes editable points');await page.locator('#panelClose').click();
-await page.locator('#appliedTechniques').click();await page.locator('[data-applied="note:isPalmMute"]').getByRole('button',{name:'取消',exact:true}).click();assert.equal(await page.evaluate(()=>session.currentNote.effects.isPalmMute),undefined);assert.equal(await page.evaluate(()=>session.currentNote.bend.length),2,'Removing PM keeps the bend');
+await activateTool(page.locator('#appliedTechniques'),'click');await page.locator('[data-applied="note:isPalmMute"]').getByRole('button',{name:'取消',exact:true}).click();assert.equal(await page.evaluate(()=>session.currentNote.effects.isPalmMute),undefined);assert.equal(await page.evaluate(()=>session.currentNote.bend.length),2,'Removing PM keeps the bend');
 await page.locator('#panelClose').click();await page.locator('#undo').click();assert.equal(await page.evaluate(()=>session.currentNote.effects.isPalmMute),1);
-await page.locator('#appliedTechniques').click();await capture(page,'applied-techniques.png');await page.locator('#panelClose').click();
+await activateTool(page.locator('#appliedTechniques'),'click');await capture(page,'applied-techniques.png');await page.locator('#panelClose').click();
 await page.locator('#bars').click();await page.getByLabel('插入空白小节数',{exact:true}).fill('2');await page.getByRole('button',{name:'在本小节后插入',exact:true}).click();assert.equal(await page.evaluate(()=>session.draft.bars.length),3);await page.locator('#undo').click();assert.equal(await page.evaluate(()=>session.draft.bars.length),1);
 // Reflow's delete is deliberately two-stage: note -> rest -> removed beat.
-await page.locator('#tab-beat').click();await page.locator('#insertAfter').click();await page.getByRole('button',{name:'7',exact:true}).click();
+await page.locator('#tab-beat').click();await activateTool(page.locator('#insertAfter'),'click');await page.getByRole('button',{name:'7',exact:true}).click();
 await page.locator('#deleteNote').click();assert.equal(await page.evaluate(()=>session.currentBar.beats.length),5);assert.equal(await page.evaluate(()=>session.currentBeat.notes.length),0);
 await page.locator('#deleteNote').click();assert.equal(await page.evaluate(()=>session.currentBar.beats.length),4);
 await page.locator('#beatLeft').click();await page.locator('#shiftKey').click();await page.locator('#beatRight').click();await page.locator('#techniques').click();
-await page.getByRole('button',{name:'掌根闷音 P.M.',exact:true}).click();assert.equal(await page.locator('.scoreTarget.inRange').count(),12);await page.locator('#shiftKey').click();
+await activateTool(page.getByRole('button',{name:'掌根闷音 P.M.',exact:true}),'click');assert.equal(await page.locator('.scoreTarget.inRange').count(),12);await page.locator('#shiftKey').click();
 await target(0,0,2).click();
 const soundFont=await fs.readFile(path.join(root,'GpWeb/soundfont/sonivox.sf3'));await page.evaluate(b=>loadEditorSoundFont(b),soundFont.toString('base64'));await page.waitForFunction(()=>!document.getElementById('play').disabled,{timeout:30000});
 await page.evaluate(()=>{const o=scoreEditor.api.player.output;window.audioProbe=o.context.createAnalyser();audioProbe.fftSize=2048;o.riffloopDestination.connect(audioProbe);const silent=o.context.createGain();silent.gain.value=0;audioProbe.connect(silent);silent.connect(o.context.destination);});
@@ -175,7 +191,7 @@ await target(0,2,4).tap();
 assert.equal(await page.locator('#selection').textContent(),'已选 3 个音符');
 await page.locator('#editMode').tap();
 assert.equal(await page.locator('#selection').textContent(),'已选 3 个音符');
-await page.getByRole('button',{name:'掌根闷音 P.M.',exact:true}).tap();
+await activateTool(page.getByRole('button',{name:'掌根闷音 P.M.',exact:true}),'tap');
 assert.deepEqual(await page.evaluate(()=>session.currentBar.beats.slice(0,4).map(b=>b.notes.map(n=>n.effects.isPalmMute||0))),[[0],[1],[0,1],[1]]);
 await page.locator('#undo').tap();
 await target(0,1,2).tap();
@@ -194,7 +210,7 @@ await touch.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[first
 await touch.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
 assert.deepEqual(await page.evaluate(()=>[session.firstBar,session.lastBar,session.selectedBeats.length]),[0,1,16]);
 assert.equal(await page.locator('.barRanges>div:visible').count(),2);
-await page.getByRole('button',{name:'掌根闷音 P.M.',exact:true}).click();
+await activateTool(page.getByRole('button',{name:'掌根闷音 P.M.',exact:true}),'click');
 assert.ok(await page.evaluate(()=>session.targets('note').every(n=>n.effects.isPalmMute===1)));
 await page.locator('#copyBeat').click();
 await page.locator('#pasteBeat').click();
@@ -306,16 +322,16 @@ await gpPage.waitForFunction(()=>messages.some(m=>m.action==='close'),{},{timeou
 await gpPage.evaluate(schema=>loadExistingGuitarGP(btoa(String.fromCharCode(...fixtureGP)),schema),schema);
 await gpPage.getByRole('button',{name:'Electric Guitar · 声部 1',exact:true}).tap();
 await gpPage.locator('#tab-beat').tap();
-await gpPage.locator('#insertRestBefore').tap();
+await activateTool(gpPage.locator('#insertRestBefore'),'tap');
 await expectTimingLines(gpPage,[0]);
 await gpPage.locator('#undo').tap();
 await expectTimingLines(gpPage,[]);
 await gpPage.locator('.scoreTarget[data-beat="1"][data-string="1"]').first().tap();
 await gpPage.locator('#keypad button').filter({hasText:/^7$/}).tap();
-await gpPage.locator('#tab-harmonic').tap();await gpPage.getByRole('button',{name:'自然泛音',exact:true}).tap();
-await gpPage.getByRole('button',{name:'泛音音高',exact:true}).tap();assert.equal(await gpPage.getByLabel('泛音音高',{exact:true}).inputValue(),'7');await gpPage.locator('#panelClose').tap();
-await gpPage.locator('#techniques').tap();await gpPage.getByRole('button',{name:'踏板踩下 Ped.',exact:true}).tap();
-await gpPage.locator('.scoreTarget[data-beat="3"][data-string="1"]').first().tap();await gpPage.getByRole('button',{name:'踏板松开 ✱',exact:true}).tap();
+await gpPage.locator('#tab-harmonic').tap();await activateTool(gpPage.getByRole('button',{name:'自然泛音',exact:true}),'tap');
+await activateTool(gpPage.getByRole('button',{name:'泛音音高',exact:true}),'tap');assert.equal(await gpPage.locator('#panelBody').getByLabel('泛音音高',{exact:true}).inputValue(),'7');await gpPage.locator('#panelClose').tap();
+await gpPage.locator('#techniques').tap();await activateTool(gpPage.getByRole('button',{name:'踏板踩下 Ped.',exact:true}),'tap');
+await gpPage.locator('.scoreTarget[data-beat="3"][data-string="1"]').first().tap();await activateTool(gpPage.getByRole('button',{name:'踏板松开 ✱',exact:true}),'tap');
 await gpPage.locator('#save').tap();
 const inspected=await gpPage.evaluate(()=>{
   const msg=messages.findLast(x=>x.action==='saveGP');if(!msg)throw Error(document.getElementById('status').textContent);

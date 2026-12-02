@@ -2,7 +2,7 @@
 // Keep scrolling/pinching separate from taps, including WebKit's compatibility
 // click after a cancelled pointer. Do not prevent native pan or zoom gestures.
 class GuitarTapGuard {
-  constructor(element){
+  constructor(element,{allowAccessibleClick=false}={}){
     this.active=new Set();this.gesture=null;
     element.addEventListener('pointerdown',e=>{
       this.active.add(e.pointerId);
@@ -15,7 +15,7 @@ class GuitarTapGuard {
     window.addEventListener('pointerup',this.end,{capture:true,passive:true});
     window.addEventListener('pointercancel',this.end,{capture:true,passive:true});
     element.addEventListener('scroll',()=>{if(this.active.size&&this.gesture)this.gesture.moved=true;},{capture:true,passive:true});
-    element.addEventListener('click',e=>{if(this.gesture?.moved){e.preventDefault();e.stopImmediatePropagation();}},{capture:true});
+    element.addEventListener('click',e=>{if(allowAccessibleClick&&!e.detail&&!e.pointerType)return;if(this.gesture?.moved){e.preventDefault();e.stopImmediatePropagation();}},{capture:true});
     element.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' ')this.gesture=null;},{capture:true});
   }
   destroy(){window.removeEventListener('pointerup',this.end,true);window.removeEventListener('pointercancel',this.end,true);}

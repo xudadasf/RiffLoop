@@ -54,7 +54,7 @@ function render(reveal=false){if(!session)return;session.clamp();const d=session
     `${bar.numerator??d.numerator}/${bar.denominator??d.denominator} · ${beatCount} / ${Number((expected/960).toFixed(3))} 拍${mismatch?' · 时值未齐':''}`;
   $('source').disabled=!bar.source&&!reference.open;
   reference.follow(bar.source);
-  const review=[...bar.review,...session.currentBeat.review,...session.currentBeat.notes.flatMap(n=>n.review)];status(review.length?review.join('；'):'长按音符拖选多个音，长按小节空白处拖选整段。');
+  status('');
   refreshTools();
   surface.update(d,session,schema,reveal);if(!playing)surface.seekSelection();
 }
@@ -88,6 +88,7 @@ const rangeSelection={
   }
 };
 window.loadGuitarDraft=(draft,techniques)=>{
+  toolHelp.cancel();toolHelp.hide();
   schema=techniques;core.validate(draft,schema,false);session=new GuitarEdit.Session(draft,d=>{core.validate(d,schema,false);if(existingGP)GuitarGP.check(existingGP,d);});
   barMenuRevision=undefined;
   session.sourceStaff=existingGP?.option.staff;
@@ -106,17 +107,16 @@ window.loadExistingGuitarGP=(encoded,techniques)=>{
     $('settings').disabled=true;$('bars').disabled=true;
     $('selection').title=option.label;
     if(pendingFont){loadEditorSoundFont(pendingFont);pendingFont=null;}
-    status('正在编辑 '+option.label+'，保存将更新整份 GP。');
   }
   if(file.options.length===1){select(file.options[0]);return;}
   panel('选择要编辑的吉他声部');text('保存会更新整份 GP，其他轨道和声部保留。');
   for(const option of file.options)button(option.label,()=>select(option),$('panelBody'));
   $('panelClose').textContent='返回';
 };
-window.pauseGuitarEditor=()=>surface?.pause();
-window.disposeGuitarEditor=()=>surface?.destroy();
-window.guitarReply=(result)=>{busy=false;document.body.inert=false;if(result.saved&&session){session.saved=session.serializedDraft;savedHere=true;render();}status(result.message||'');};
-window.guitarRequestClose=()=>{surface?.pause();if(session?.dirty)send('closeDirty');else send('close');};
+window.pauseGuitarEditor=()=>{toolHelp.flush();toolHelp.hide();surface?.pause();};
+window.disposeGuitarEditor=()=>{toolHelp.cancel();toolHelp.hide();surface?.destroy();};
+window.guitarReply=(result)=>{busy=false;document.body.inert=false;if(result.saved&&session){session.saved=session.serializedDraft;savedHere=true;render();}status(result.saved?'':result.message||'');};
+window.guitarRequestClose=()=>{toolHelp.flush();toolHelp.hide();surface?.pause();if(session?.dirty)send('closeDirty');else send('close');};
 $('close').onclick=()=>window.guitarRequestClose();
 
 $('undo').onclick=()=>perform(()=>session.undo());$('redo').onclick=()=>perform(()=>session.redo());

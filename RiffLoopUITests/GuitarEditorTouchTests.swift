@@ -1,6 +1,60 @@
 import XCTest
 
 final class GuitarEditorTouchTests: XCTestCase {
+    func testTechniqueSearchWithIPadKeyboardAppliesAnUndoableEdit() {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let app = XCUIApplication()
+        app.launchEnvironment["RIFFLOOP_EDITOR_TOUCH_TEST"] = "1"
+        app.launch()
+        let web = app.webViews
+        XCTAssertTrue(web.staticTexts["17"].firstMatch.waitForExistence(timeout: 25))
+        web.buttons["搜索技巧"].firstMatch.tap()
+        let query = web.searchFields["搜索技巧名称或符号"].firstMatch
+        XCTAssertTrue(query.waitForExistence(timeout: 5))
+        query.tap()
+        query.typeText("P.M.")
+        let result = web.buttons["掌根闷音 P.M."].firstMatch
+        XCTAssertTrue(result.waitForExistence(timeout: 5))
+        let image = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        image.name = "Technique-search-keyboard-mini"
+        image.lifetime = .keepAlways
+        add(image)
+        result.tap()
+        XCTAssertTrue(query.waitForNonExistence(timeout: 5))
+        let undo = web.buttons["撤销"].firstMatch
+        XCTAssertTrue(undo.isEnabled)
+        undo.tap()
+        XCTAssertFalse(undo.isEnabled)
+    }
+
+    func testDoubleTapTechniqueOnlyShowsNameAndSingleTapEdits() {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let app = XCUIApplication()
+        app.launchEnvironment["RIFFLOOP_EDITOR_TOUCH_TEST"] = "1"
+        app.launch()
+        let web = app.webViews
+        XCTAssertTrue(web.staticTexts["17"].firstMatch.waitForExistence(timeout: 25))
+        let undo = web.buttons["撤销"].firstMatch
+        XCTAssertFalse(undo.isEnabled)
+        web.buttons["效果"].firstMatch.tap()
+        let palmMute = web.buttons["掌根闷音 P.M."].firstMatch
+        XCTAssertTrue(palmMute.waitForExistence(timeout: 5))
+        palmMute.doubleTap()
+        let name = web.staticTexts["掌根闷音 P.M."].firstMatch
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        XCTAssertFalse(undo.isEnabled, "Asking for the symbol name must not edit the score")
+        web.buttons["节奏"].firstMatch.tap()
+        XCTAssertTrue(name.waitForNonExistence(timeout: 5))
+        web.buttons["效果"].firstMatch.tap()
+        palmMute.tap()
+        let edited = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: undo)
+        XCTAssertEqual(XCTWaiter.wait(for: [edited], timeout: 5), .completed)
+        undo.tap()
+        XCTAssertFalse(undo.isEnabled, "A single tap must add exactly one undoable edit")
+    }
+
     func testHoldingJoystickMovesAcrossStringsAndStopsAtLastString() {
         continueAfterFailure = false
         XCUIDevice.shared.orientation = .landscapeLeft

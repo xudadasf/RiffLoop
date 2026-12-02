@@ -83,6 +83,11 @@ final class ReproductionRecorder: NSObject, MXMetricManagerSubscriber, @unchecke
         setActive(UIApplication.shared.applicationState == .active)
     }
 
+    @MainActor func reportProblem(source: String) async -> ReproductionReportResult {
+        Self.environmentSnapshot()
+        return await ReproductionStore.shared.reportProblem(source: source)
+    }
+
     @MainActor private static func environmentSnapshot() {
         let session = AVAudioSession.sharedInstance()
         ReproductionStore.shared.update([

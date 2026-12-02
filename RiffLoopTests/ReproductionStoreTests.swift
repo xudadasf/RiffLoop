@@ -2,6 +2,12 @@ import XCTest
 @testable import RiffLoop
 
 final class ReproductionStoreTests: XCTestCase {
+    private final class Clock: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = 0.0
+        func now() -> Double { lock.lock(); defer { lock.unlock() }; return value }
+        func set(_ value: Double) { lock.lock(); self.value = value; lock.unlock() }
+    }
     private func root() throws -> URL {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
@@ -228,6 +234,159 @@ final class ReproductionStoreTests: XCTestCase {
         let seek = try XCTUnwrap(recovered.first { $0.name == "seek" })
         XCTAssertEqual(seek.state, ["tempo": "80", "file": "synthetic.gp", "position": "123"])
         XCTAssertEqual(seek.details["tick"], "123")
+    }
+
+    func testHomeReportPreservesRecentPlaybackAfterPreludeExpiresAndCapturesItsMaterial() async throws {
+        let root = try root(), clock = Clock()
+        let store = ReproductionStore(root: root, uptimeClock: { clock.now() })
+        store.start(environment: ["version": "test"])
+        let source = root.appendingPathComponent("reported.gp")
+        try Data("reported score".utf8).write(to: source)
+        let hash = try ReproductionStore.hash(source)
+        store.capture(source, role: "gp", loadedData: Data("reported score".utf8))
+        store.update(["screen": "gp", "panel": "loop", "gp.currentFileName": store.encoded(source.lastPathComponent),
+                      "gp.scoreLoadID": "load-1", "gp.sourceDigest": hash, "gp.isPlaying": "true",
+                      "gp.position": "960", "gp.stageIndex": "2", "gp.stageRemaining": "30",
+                      "gp.stagesPlan": "three synthetic stages", "gp.loopRange": "4...8", "audioRoute": "USB"])
+        store.record("sample", "gp.state")
+        _ = await store.sessions()
+        clock.set(5)
+        store.update(["gp.isPlaying": "false", "gp.position": "1920", "audioRoute": "Speaker"])
+        store.record("sample", "gp.state")
+        _ = await store.sessions()
+        clock.set(80)
+        store.update(["screen": "home", "panel": "none", "gp.currentFileName": "null", "gp.scoreLoadID": ""])
+        store.record("action", "home.open")
+        let recorded = await store.reportProblem(source: "home_menu")
+        XCTAssertEqual(recorded, .recorded)
+        store.record("result", "after_report")
+        let list = await store.sessions()
+        let id = try XCTUnwrap(list.first?.id)
+        let journal = try events(root, id)
+        let report = try XCTUnwrap(journal.last { $0.name == "user.marked_problem" })
+        XCTAssertEqual(report.state["screen"], "home")
+        XCTAssertEqual(report.state["gp.isPlaying"], "false", "Reporting must not restore or change the player's state")
+        let recent = try JSONDecoder().decode(ReproductionEvent.self, from: Data(XCTUnwrap(report.details["recentGPState"]).utf8))
+        let played = try JSONDecoder().decode(ReproductionEvent.self, from: Data(XCTUnwrap(report.details["recentPlayingGPState"]).utf8))
+        XCTAssertEqual(recent.elapsed, 5)
+        XCTAssertEqual(recent.state["gp.position"], "1920")
+        XCTAssertEqual(recent.state["audioRoute"], "Speaker")
+        XCTAssertEqual(played.elapsed, 0)
+        XCTAssertLessThanOrEqual(played.date, recent.date)
+        XCTAssertEqual(played.state["gp.position"], "960")
+        XCTAssertEqual(played.state["gp.isPlaying"], "true")
+        XCTAssertEqual(played.state["gp.stageIndex"], "2")
+        XCTAssertEqual(played.state["gp.stagesPlan"], "three synthetic stages")
+        XCTAssertEqual(played.state["gp.loopRange"], "4...8")
+        XCTAssertEqual(played.state["audioRoute"], "USB")
+        XCTAssertEqual(played.state["gp.sourceDigest"], hash)
+        XCTAssertEqual(played.state["gp.scoreLoadID"], "load-1")
+        XCTAssertTrue(journal.contains { $0.name == "after_report" })
+        XCTAssertFalse(journal.contains { $0.name == "gp.state" }, "Historical snapshots must be separate from the expired prelude")
+        var material: ReproductionMaterial?
+        for _ in 0..<100 {
+            material = await store.sessions().first?.materials.first
+            if material?.status == "captured" { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(material?.status, "captured", "The report itself must capture the historical GP, without requiring export")
+        let relative = try XCTUnwrap(material?.snapshot)
+        XCTAssertEqual(try ReproductionStore.hash(root.appendingPathComponent(id).appendingPathComponent(relative)), hash)
+    }
+
+    func testHomeReportKeepsBeforeAfterActionsAndDoesNotMixFileLoadOrContentIdentities() async throws {
+        let root = try root()
+        let store = ReproductionStore(root: root)
+        store.start(environment: [:])
+        var identity = ["gp.currentFileName": "\"a.gp\"", "gp.scoreLoadID": "load-1", "gp.sourceDigest": "hash-1"]
+        for (key, replacement) in [("gp.scoreLoadID", "load-2"), ("gp.sourceDigest", "hash-2"), ("gp.currentFileName", "\"b.gp\"")] {
+            store.update(identity.merging(["screen": "gp", "gp.isPlaying": "true"]) { _, new in new })
+            store.record("sample", "gp.state")
+            identity[key] = replacement
+            store.update(identity.merging(["gp.isPlaying": "false"]) { _, new in new })
+            store.record("sample", "gp.state")
+            store.record("begin", "gp.setLoop", ["range": "2...4"])
+            store.update(["screen": "home"])
+            let recorded = await store.reportProblem(source: "home_menu")
+            XCTAssertEqual(recorded, .recorded)
+            store.record("result", "report.complete")
+            let list = await store.sessions()
+            let id = try XCTUnwrap(list.first?.id)
+            let journal = try events(root, id)
+            let report = try XCTUnwrap(journal.last { $0.name == "user.marked_problem" })
+            XCTAssertNil(report.details["recentPlayingGPState"], "A different \(key) must not inherit an old playback snapshot")
+            let recent = try JSONDecoder().decode(ReproductionEvent.self, from: Data(XCTUnwrap(report.details["recentGPState"]).utf8))
+            XCTAssertEqual(recent.state[key], replacement)
+            XCTAssertTrue(journal.contains { $0.name == "gp.setLoop" && $0.sequence < report.sequence })
+            XCTAssertTrue(journal.contains { $0.name == "report.complete" && $0.sequence > report.sequence })
+        }
+        store.phase("inactive")
+        _ = await store.sessions()
+        let next = ReproductionStore(root: root)
+        next.start(environment: [:])
+        let recorded = await next.reportProblem(source: "home_menu")
+        XCTAssertEqual(recorded, .recorded)
+        let list = await next.sessions()
+        let id = try XCTUnwrap(list.first?.id)
+        let report = try XCTUnwrap(events(root, id).last { $0.name == "user.marked_problem" })
+        XCTAssertNil(report.details["recentGPState"], "A new app session must not claim a historical GP is currently open")
+        XCTAssertNil(report.details["recentPlayingGPState"])
+    }
+
+    func testOversizedReportSettingsRemainExplicitlyPartialWithoutReplacingTheIncident() async throws {
+        let root = try root()
+        let store = ReproductionStore(root: root)
+        store.start(environment: [:])
+        store.update(["screen": "gp", "gp.currentFileName": "\"large.gp\"", "gp.scoreLoadID": "large-load",
+                      "gp.sourceDigest": "large-hash", "gp.isPlaying": "true", "gp.position": "960",
+                      "gp.stagesPlan": String(repeating: "\\\"", count: 100_000)])
+        store.record("sample", "gp.state")
+        store.update(["screen": "home", "unrelated.largeState": String(repeating: "x", count: 300_000)])
+        let result = await store.reportProblem(source: "home_menu")
+        XCTAssertEqual(result, .partial)
+        XCTAssertTrue(result.message.contains("缺失项"))
+        let list = await store.sessions()
+        let id = try XCTUnwrap(list.first?.id)
+        let report = try XCTUnwrap(events(root, id).last { $0.name == "user.marked_problem" })
+        XCTAssertLessThan(try JSONEncoder().encode(report).count, 256_000)
+        XCTAssertEqual(report.state["gp.position"], "960")
+        XCTAssertTrue(report.details["omittedStateKeys"]?.contains("gp.stagesPlan") == true)
+        XCTAssertTrue(report.details["omittedStateKeys"]?.contains("unrelated.largeState") == true)
+        let recent = try JSONDecoder().decode(ReproductionEvent.self, from: Data(XCTUnwrap(report.details["recentGPState"]).utf8))
+        XCTAssertNil(recent.state["gp.stagesPlan"])
+        XCTAssertEqual(recent.state["gp.sourceDigest"], "large-hash")
+        XCTAssertTrue(recent.details["omittedStateKeys"]?.contains("gp.stagesPlan") == true)
+    }
+
+    func testLateReportKeepsSyncClocksButRejectsAStaleBridgeLoad() async throws {
+        let root = try root(), clock = Clock()
+        let store = ReproductionStore(root: root, uptimeClock: { clock.now() })
+        store.start(environment: [:])
+        store.update(["screen": "gp", "gp.currentFileName": "\"sync.gp\"", "gp.scoreLoadID": "load-1",
+                      "gp.sourceDigest": "hash-1", "gp.isPlaying": "true"])
+        store.record("sample", "gp.state")
+        let body = "{\"scoreLoadID\":\"load-1\",\"payload\":{\"audio\":{\"contextTime\":12.5},\"visual\":{\"scrollTop\":120}}}"
+        store.record("sample", "gp.bridge.reproductionSync", ["body": body])
+        _ = await store.sessions()
+        clock.set(80)
+        store.update(["screen": "home"])
+        let recorded = await store.reportProblem(source: "home_menu")
+        XCTAssertEqual(recorded, .recorded)
+        let list = await store.sessions()
+        let id = try XCTUnwrap(list.first?.id)
+        let report = try XCTUnwrap(events(root, id).last { $0.name == "user.marked_problem" })
+        let sync = try JSONDecoder().decode(ReproductionEvent.self, from: Data(XCTUnwrap(report.details["recentGPSyncState"]).utf8))
+        XCTAssertEqual(sync.elapsed, 0)
+        XCTAssertEqual(sync.details["body"], body)
+        XCTAssertEqual(sync.state["gp.sourceDigest"], "hash-1")
+        store.update(["screen": "gp", "gp.scoreLoadID": "load-2", "gp.sourceDigest": "hash-2", "gp.isPlaying": "false"])
+        store.record("sample", "gp.state")
+        store.record("sample", "gp.bridge.reproductionSync", ["body": body]) // delayed message from load-1
+        let next = await store.reportProblem(source: "home_menu")
+        XCTAssertEqual(next, .recorded)
+        _ = await store.sessions()
+        let latest = try XCTUnwrap(events(root, id).last { $0.name == "user.marked_problem" })
+        XCTAssertNil(latest.details["recentGPSyncState"])
     }
 
 }

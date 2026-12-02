@@ -296,7 +296,6 @@ final class GpWebViewModel: ObservableObject {
     private var pendingGpRecovery: PendingGpRecovery?
     private var webContentRequiresReloadOnNextScore = false
     private var sceneActive = true
-    private var lastSyncProblemMark: Double?
 
     init(settingsStore: FilePracticeSettingsStore = FilePracticeSettingsStore()) {
         self.settingsStore = settingsStore
@@ -350,20 +349,6 @@ final class GpWebViewModel: ObservableObject {
         if let detail { info["detail"] = detail }
         ReproductionStore.shared.record("environment", "gp.audio_output", info.mapValues { String(describing: $0) })
         call("setAudioOutputInfo", arguments: [info], diagnosticOnly: true)
-    }
-
-    @discardableResult
-    func markSyncProblem(now: Double = ProcessInfo.processInfo.systemUptime) -> Bool {
-        guard score != nil, now.isFinite else { return false }
-        if let last = lastSyncProblemMark, now - last < 3 { return false }
-        lastSyncProblemMark = now
-        reproductionSnapshot()
-        reportAudioOutputInfo(reason: "user_sync_mark")
-        ReproductionStore.shared.record("incident", "gp.sync_user_mark", [
-            "source": "practice_button",
-            "playing": String(isPlaying)
-        ])
-        return true
     }
 
     func handleAudioRouteChange(reason: UInt) {
@@ -2079,6 +2064,9 @@ final class GpWebViewModel: ObservableObject {
         state["gp.rendererReady"] = store.encoded(rendererReady)
         state["gp.playerReady"] = store.encoded(playerReady)
         state["gp.currentFileName"] = store.encoded(currentFileName)
+        state["gp.scoreLoadID"] = scoreLoadID ?? ""
+        state["gp.sourceDigest"] = currentScoreDigest?.map { String(format: "%02x", $0) }.joined() ?? ""
+        state["gp.recentDiagnostics"] = store.encoded(backingDiagnosticLines)
         state["gp.position"] = store.encoded(position)
         state["gp.isPlaying"] = store.encoded(isPlaying)
         state["gp.scoreZoom"] = store.encoded(scoreZoom)
@@ -2106,6 +2094,7 @@ final class GpWebViewModel: ObservableObject {
         state["gp.speedLadderEnabled"] = store.encoded(speedLadderEnabled)
         let stage = stageReadout(for: .gp)
         state["gp.stagesEnabled"] = store.encoded(gpStagesEnabled)
+        state["gp.stagesPlan"] = store.encoded(gpStages)
         state["gp.stageIndex"] = store.encoded(stage.index)
         state["gp.stageCount"] = store.encoded(stage.count)
         state["gp.stageBpm"] = store.encoded(stage.bpm)
