@@ -118,8 +118,10 @@ struct ScoreWorkspaceView: View {
                                 Text(url.lastPathComponent)
                             }
                         }
+                        .accessibilityIdentifier("workspace.open.\(url.lastPathComponent)")
                         Button("删除副本", role: .destructive) { filePendingDeletion = url }
                             .disabled(model.isWorking)
+                            .accessibilityIdentifier("workspace.delete.\(url.lastPathComponent)")
                     }
                 }
             }
@@ -170,6 +172,7 @@ struct ScoreWorkspaceView: View {
                     Task { await model.removeCopy(url) }
                     filePendingDeletion = nil
                 }
+                .accessibilityIdentifier("workspace.confirmDelete")
             }
             Button("取消", role: .cancel) { filePendingDeletion = nil }
         } message: {

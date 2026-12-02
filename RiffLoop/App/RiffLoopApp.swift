@@ -27,7 +27,10 @@ struct RiffLoopApp: App {
 
     @ViewBuilder private var appContent: some View {
         #if DEBUG
-        if let value = ProcessInfo.processInfo.environment["RIFFLOOP_REGION_UI_TEST_CASE"],
+        if let value = ProcessInfo.processInfo.environment["RIFFLOOP_WORKSPACE_UI_TEST_CASE"],
+           let id = UUID(uuidString: value) {
+            ScoreWorkspaceUITestFixture(id: id)
+        } else if let value = ProcessInfo.processInfo.environment["RIFFLOOP_REGION_UI_TEST_CASE"],
            let id = UUID(uuidString: value) {
             ScoreRegionUITestFixture(id: id)
         } else if ProcessInfo.processInfo.environment["RIFFLOOP_EDITOR_TOUCH_TEST"] == "1" {
