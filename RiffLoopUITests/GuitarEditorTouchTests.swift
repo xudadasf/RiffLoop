@@ -9,7 +9,8 @@ final class GuitarEditorTouchTests: XCTestCase {
         app.launch()
         let web = app.webViews
         XCTAssertTrue(web.staticTexts["17"].firstMatch.waitForExistence(timeout: 25))
-        web.staticTexts["17"].firstMatch.tap()
+        // The transparent score target receives touches above the printed fret.
+        web.staticTexts["17"].firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         XCTAssertTrue(web.staticTexts["第 2 拍位 · 第 2 弦"].waitForExistence(timeout: 5))
         web.buttons["搜索技巧"].firstMatch.tap()
         let query = web.searchFields["搜索技巧名称或符号"].firstMatch
@@ -39,7 +40,7 @@ final class GuitarEditorTouchTests: XCTestCase {
         app.launch()
         let web = app.webViews
         XCTAssertTrue(web.staticTexts["17"].firstMatch.waitForExistence(timeout: 25))
-        web.staticTexts["17"].firstMatch.tap()
+        web.staticTexts["17"].firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         XCTAssertTrue(web.staticTexts["第 2 拍位 · 第 2 弦"].waitForExistence(timeout: 5))
         let undo = web.buttons["撤销"].firstMatch
         XCTAssertFalse(undo.isEnabled)

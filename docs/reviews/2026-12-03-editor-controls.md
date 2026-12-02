@@ -42,4 +42,6 @@ GP 主界面的“标记不同步”移至首页欢迎区右侧的“更多”�
 - `node scripts/test-guitar-editor-ui.cjs`：真实浏览器编辑、试听暂停停止、保存及已有 GP 的多轨声部/附件保留通过。测试等待单击识别窗口结束，没有关闭或绕过手势。
 - `node scripts/test-guitar-tool-help.cjs`：真实触控双击、单击、滑动取消、辅助点击、快速换音/保存/关闭、灰态提示、新参数入口及撤销、横竖屏布局/提示定位通过。未实现功能的旧代码先产生失败；提示定位问题另有复现后回归。
 
-浏览器验证尺寸为 1133×744 与 744×1133；使用已安装 Chromium。真实 WKWebView 双击和原生素材列表的删除流程由 `GuitarEditorTouchTests`、`ScoreWorkspaceInteractionTests` 在 iPad 模拟器中验证；CI 结果在完成后补充。本轮尚未安装真机。
+浏览器验证尺寸为 1133×744 与 744×1133；使用已安装 Chromium。真实 WKWebView 双击和原生素材列表的删除流程由 `GuitarEditorTouchTests`、`ScoreWorkspaceInteractionTests` 在 iPad 模拟器中验证；完整原生结果见对应提交的 [iOS CI](https://github.com/xudadasf/RiffLoop/actions/workflows/ios-ci.yml?query=branch%3Acodex%2Fipad-score-workspace)，不能以编译或浏览器通过代替。本轮尚未安装真机。
+
+候选 `b6d7680` 的原生回归已通过 GP 面板、首页异常报告、素材删除、区域交互、长按多选、摇杆及阶段连续输入。两项新增技巧测试尚未执行到技巧操作：打印的 SVG 品位字位于透明触控层下方，XCTest 的文字元素点击被判定为不可命中。测试沿用既有长按多选的实际坐标触控方式点选品位，并断言拍位和弦位后才操作技巧。WebKit 将带 `aria-pressed` 的技巧呈现为 Switch；名称提示继续查独立文字，防止误匹配技巧本身而假通过。
