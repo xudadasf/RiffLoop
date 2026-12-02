@@ -1,4 +1,4 @@
-name: GP stage interaction regression
+name: iPad focused interaction regression
 
 # A focused diagnostic loop, never a substitute for the complete ios-ci.yml gate.
 on:
@@ -11,6 +11,12 @@ on:
       - "RiffLoopTests/GpWebPlaybackIntegrationTests.swift"
       - "RiffLoop/GP/**"
   workflow_dispatch:
+    inputs:
+      suite:
+        description: Targeted regression suite (does not replace full iOS CI)
+        type: choice
+        options: [gp-stages, editor-help]
+        default: gp-stages
 
 permissions:
   contents: read
@@ -75,9 +81,15 @@ jobs:
           python3 -c 'import subprocess,sys; subprocess.run(sys.argv[1:], check=True, timeout=180)' \
             xcrun simctl bootstatus "$DEVICE_ID" -b
 
-      - name: Run GP stage interaction tests in the real app
+      - name: Run selected interaction tests in the real app
+        env:
+          TEST_SUITE: ${{ inputs.suite }}
         run: |
           set -euo pipefail
+          tests=(-only-testing:RiffLoopTests/GpStageInteractionTests -only-testing:RiffLoopTests/GpRecoveryStageTests -only-testing:RiffLoopTests/GpWebPlaybackIntegrationTests)
+          if [ "$TEST_SUITE" = "editor-help" ]; then
+            tests=(-only-testing:RiffLoopUITests/GuitarEditorTouchTests/testDoubleTapTechniqueOnlyShowsNameAndSingleTapEdits)
+          fi
           xcodebuild test \
             -project RiffLoop.xcodeproj -scheme RiffLoop \
             -sdk iphonesimulator \
@@ -85,10 +97,18 @@ jobs:
             -derivedDataPath "$RUNNER_TEMP/GpStageDerivedData" \
             -resultBundlePath TestArtifacts/GpStage.xcresult \
             -parallel-testing-enabled NO \
-            -only-testing:RiffLoopTests/GpStageInteractionTests \
-            -only-testing:RiffLoopTests/GpRecoveryStageTests \
-            -only-testing:RiffLoopTests/GpWebPlaybackIntegrationTests \
+            "${tests[@]}" \
             CODE_SIGNING_ALLOWED=NO 2>&1 | tee TestArtifacts/GpStage-build-test.log
+
+      - name: Export editor touch diagnostics
+        if: always() && inputs.suite == 'editor-help'
+        run: |
+          mkdir -p TestArtifacts/Attachments
+          xcrun xcresulttool export attachments --path TestArtifacts/GpStage.xcresult --output-path TestArtifacts/Attachments || true
+          CONTAINER="$(xcrun simctl get_app_container "$IPAD_DEVICE_ID" com.riffloop.prototype data 2>/dev/null)" || true
+          if [ -n "$CONTAINER" ] && [ -f "$CONTAINER/tmp/editor-touch-trace.jsonl" ]; then
+            cp "$CONTAINER/tmp/editor-touch-trace.jsonl" TestArtifacts/
+          fi
 
       - name: Extract concise test results
         if: always()
@@ -116,5 +136,7 @@ jobs:
           path: |
             TestArtifacts/GpStage.xcresult
             TestArtifacts/GpStage-summary.log
+            TestArtifacts/Attachments/
+            TestArtifacts/editor-touch-trace.jsonl
           if-no-files-found: warn
           retention-days: 14
