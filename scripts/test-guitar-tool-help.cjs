@@ -14,6 +14,14 @@ async function point(locator){
   return {x:box.x+box.width/2,y:box.y+box.height/2};
 }
 async function tap(page,locator){await locator.tap();}
+async function pointer(button,type,values={}){
+  await button.evaluate((button,{type,values})=>{
+    const r=button.getBoundingClientRect();
+    button.dispatchEvent(new PointerEvent(type,{bubbles:true,cancelable:true,pointerType:'touch',
+      isPrimary:true,pointerId:7201,clientX:r.left+r.width/2,clientY:r.top+r.height/2,...values}));
+  },{type,values});
+}
+async function pointerTap(button,values){await pointer(button,'pointerdown',values);await pointer(button,'pointerup',values);}
 async function doubleTap(page,locator){
   const p=await point(locator);
   // Exercise actual browser touch input. Chromium commonly emits two clicks;
@@ -90,7 +98,7 @@ async function capture(page,name){
     // Observed iOS trace (6ab76b5): two touches coalesce into one mouse-like
     // click(detail=2), followed by dblclick, with no first click. Keep this
     // replay in addition to the real touchscreen and native iOS tests.
-    for(const ending of ['click','dblclick','pan','cancel']){
+    for(const ending of ['pointer-only','click','dblclick','pan','cancel']){
       await tap(page,note(0));await hiddenHelp(page);
       before=await snapshot(page);
       await palm.evaluate((button,ending)=>{
@@ -100,7 +108,7 @@ async function capture(page,name){
           const pointer={...event,detail:0,pointerType:'touch',pointerId:id,isPrimary:true};
           const touch=new Touch({identifier:id,target:button,clientX:event.clientX,clientY:event.clientY});
           button.dispatchEvent(new PointerEvent('pointerdown',pointer));
-          button.dispatchEvent(new TouchEvent('touchstart',{bubbles:true,cancelable:true,touches:[touch],targetTouches:[touch],changedTouches:[touch]}));
+          if(ending!=='pointer-only')button.dispatchEvent(new TouchEvent('touchstart',{bubbles:true,cancelable:true,touches:[touch],targetTouches:[touch],changedTouches:[touch]}));
           if(id===7102&&ending==='pan'){
             pointer.clientX+=30;
             button.dispatchEvent(new PointerEvent('pointermove',pointer));
@@ -111,20 +119,86 @@ async function capture(page,name){
             continue;
           }
           button.dispatchEvent(new PointerEvent('pointerup',pointer));
-          button.dispatchEvent(new TouchEvent('touchend',{bubbles:true,cancelable:true,touches:[],targetTouches:[],changedTouches:[touch]}));
+          if(ending!=='pointer-only')button.dispatchEvent(new TouchEvent('touchend',{bubbles:true,cancelable:true,touches:[],targetTouches:[],changedTouches:[touch]}));
         }
-        if(ending!=='dblclick')button.dispatchEvent(new PointerEvent('click',{...event,pointerType:'mouse',pointerId:1}));
-        button.dispatchEvent(new MouseEvent('dblclick',event));
+        if(['click','pan','cancel'].includes(ending))button.dispatchEvent(new PointerEvent('click',{...event,pointerType:'mouse',pointerId:1}));
+        if(ending!=='pointer-only')button.dispatchEvent(new MouseEvent('dblclick',event));
       },ending);
       await page.waitForTimeout(420);
       const after=await snapshot(page);
-      const valid=ending==='click'||ending==='dblclick';
+      const valid=['pointer-only','click','dblclick'].includes(ending);
       assert.deepEqual({visible:await page.locator('#toolHelp').isVisible(),
         label:await page.locator('#toolHelp').textContent(),
         changed:after.draft!==before.draft,addedUndo:after.undo-before.undo},
       {visible:valid,label:'掌根闷音 P.M.',changed:false,addedUndo:0},
       `iOS touch replay (${ending}) must not edit, and only two completed taps show help`);
       if(valid)await expectHelp(page,palm);
+    }
+
+    // Two completed touches are required; old touches, holds, drags, multiple
+    // fingers and another button cannot become help when a late dblclick arrives.
+    for(const invalid of ['gap','first-hold','second-hold','move-return','cancel','multi','other-button']){
+      await tap(page,note(0));before=await snapshot(page);
+      await pointer(palm,'pointerdown');
+      if(invalid==='first-hold')await page.waitForTimeout(330);
+      await pointer(palm,'pointerup');
+      if(invalid==='gap')await page.waitForTimeout(330);
+      const target=invalid==='other-button'?page.getByRole('button',{name:'持续发声',exact:true}):palm;
+      await pointer(target,'pointerdown',{pointerId:7202});
+      if(invalid==='second-hold')await page.waitForTimeout(330);
+      if(invalid==='move-return'){
+        const p=await point(target);
+        await pointer(target,'pointermove',{pointerId:7202,clientX:p.x+30});
+        await pointer(target,'pointermove',{pointerId:7202});
+      }
+      if(invalid==='multi'){
+        await pointer(target,'pointerdown',{pointerId:7203,isPrimary:false});
+        await pointer(target,'pointerup',{pointerId:7203,isPrimary:false});
+      }
+      await pointer(target,invalid==='cancel'?'pointercancel':'pointerup',{pointerId:7202});
+      await target.evaluate(button=>button.dispatchEvent(new MouseEvent('dblclick',{bubbles:true,cancelable:true,detail:2})));
+      await hiddenHelp(page);
+      assert.deepEqual(await snapshot(page),before,`${invalid} must not become a double tap`);
+    }
+
+    // The click timestamps can be close even when the completed touches are
+    // too far apart: a delayed first click must not reintroduce click-only help.
+    await tap(page,note(0));before=await snapshot(page);
+    await pointerTap(palm);
+    await page.waitForTimeout(150);
+    await pointer(palm,'click',{pointerType:'mouse',detail:1});
+    await pointer(palm,'pointerdown',{pointerId:7202});
+    await page.waitForTimeout(170);
+    await pointer(palm,'pointerup',{pointerId:7202});
+    await pointer(palm,'click',{pointerType:'mouse',detail:2});
+    await page.waitForTimeout(420);
+    await hiddenHelp(page);
+    assert.equal((await snapshot(page)).undo-before.undo,2,'Separated touches make two undoable edits despite close compatibility clicks');
+    assert.equal(await page.evaluate(()=>!!session.currentNote.effects.isPalmMute),false);
+    await tap(page,page.locator('#undo'));await tap(page,page.locator('#undo'));
+    assert.deepEqual(await snapshot(page),before);
+
+    // Hiding a completed gesture must not turn its delayed compatibility click
+    // into an edit. The next genuine or assistive input must still work.
+    for(const dismiss of ['scroll','resize','keyboard']){
+      await tap(page,note(0));before=await snapshot(page);
+      await pointerTap(palm);await pointerTap(palm,{pointerId:7202});
+      await expectHelp(page,palm);
+      if(dismiss==='keyboard'){
+        await palm.focus();await page.keyboard.press('Enter');
+      }else{
+        await page.evaluate(type=>(type==='scroll'?document.getElementById('toolStrip'):window).dispatchEvent(new Event(type)),dismiss);
+        await hiddenHelp(page);
+        await pointer(palm,'click',{pointerType:'mouse',detail:2});
+        await palm.evaluate(button=>button.dispatchEvent(new MouseEvent('dblclick',{bubbles:true,cancelable:true,detail:2})));
+        await page.waitForTimeout(420);
+        assert.deepEqual(await snapshot(page),before,`${dismiss} must not release a consumed compatibility click`);
+        if(dismiss==='scroll')await palm.evaluate(button=>button.click());
+        else await tap(page,palm);
+      }
+      await page.waitForFunction(()=>session.currentNote.effects.isPalmMute===1);
+      await tap(page,page.locator('#undo'));
+      assert.deepEqual(await snapshot(page),before,`${dismiss} must allow a new independent activation`);
     }
 
     // Native touch pans/cancellations over a technique are not edit commands.

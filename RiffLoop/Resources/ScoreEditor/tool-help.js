@@ -9,10 +9,11 @@ class GuitarToolHelp {
     document.addEventListener('pointerdown',e=>{
       const button=e.target.closest('button');
       if(this.pending?.button!==button)this.flush();
+      this.consumedTouch=null;this.touchClick=e.pointerType==='touch';
       this.hide();
       if(e.pointerType==='touch'&&e.isPrimary&&button&&strip.contains(button)&&this.touchRun?.id==null){
-        this.touchRun={button,count:this.touchRun?.button===button?this.touchRun.count:0,
-          id:e.pointerId,x:e.clientX,y:e.clientY};
+        this.touchRun={button,previousAt:this.touchRun?.button===button?this.touchRun.at:null,
+          id:e.pointerId,x:e.clientX,y:e.clientY,started:e.timeStamp};
       }else this.touchRun=null;
     },true);
     window.addEventListener('pointermove',e=>{
@@ -22,11 +23,15 @@ class GuitarToolHelp {
     window.addEventListener('pointerup',e=>{
       const touch=this.touchRun;
       if(touch?.id!==e.pointerId)return;
-      if(Math.hypot(e.clientX-touch.x,e.clientY-touch.y)>8)this.touchRun=null;
-      else {touch.id=null;touch.count=Math.min(2,touch.count+1);}
+      this.touchRun=null;
+      if(Math.hypot(e.clientX-touch.x,e.clientY-touch.y)>8||e.timeStamp-touch.started>300)return;
+      // WKWebView can omit both compatibility clicks. Finish touch help here.
+      if(touch.previousAt!=null&&e.timeStamp-touch.previousAt<=300){
+        this.cancel();this.consumedTouch=touch.button;this.show(touch.button);
+      }else this.touchRun={button:touch.button,id:null,at:e.timeStamp};
     },{capture:true,passive:true});
     window.addEventListener('pointercancel',()=>{this.touchRun=null;},{capture:true,passive:true});
-    document.addEventListener('keydown',()=>{this.touchRun=null;this.flush();this.hide();},true);
+    document.addEventListener('keydown',()=>{this.touchRun=null;this.consumedTouch=null;this.touchClick=false;this.flush();this.hide();},true);
     // Includes programmatic/VoiceOver activation, which has no pointerdown.
     document.addEventListener('click',e=>{
       if(this.pending?.button!==e.target.closest('button'))this.flush();
@@ -41,28 +46,24 @@ class GuitarToolHelp {
   bind(button,action) {
     const apply=()=>{if(button.getAttribute('aria-disabled')!=='true')action();};
     button.onclick=e=>{
-      const coalesced=e.detail>1&&this.touchRun?.button===button&&this.touchRun.count===2;
-      this.touchRun=null;
       // Keyboard and accessibility activation remain immediate.
-      if(!e.detail&&!e.pointerType){this.flush();this.hide();apply();return;}
-      // iOS can coalesce both taps into one click(detail=2), with no first click.
-      // detail alone also stays at 2 after a completed single-tap edit in Chromium.
-      if(coalesced||(this.pending?.button===button&&e.timeStamp-this.pending.at<=300)){
+      if(!e.detail&&!e.pointerType){
+        this.touchRun=null;this.consumedTouch=null;this.touchClick=false;
+        this.flush();this.hide();apply();return;
+      }
+      if(this.consumedTouch===button)return;
+      if(!this.touchClick&&this.pending?.button===button&&e.timeStamp-this.pending.at<=300){
         this.cancel();this.show(button);return;
       }
       this.flush();this.hide();
       this.pending={button,apply,at:e.timeStamp};
       this.timer=setTimeout(()=>this.flush(),300);
     };
-    button.ondblclick=e=>{
-      e.preventDefault();
-      if(this.touchRun?.button!==button||this.touchRun.count!==2)return;
-      this.touchRun=null;this.cancel();this.show(button);
-    };
+    button.ondblclick=e=>e.preventDefault();
   }
   flush() {
     const pending=this.pending;this.cancel();
-    if(pending?.button.isConnected)pending.apply();
+    if(pending?.button.isConnected){this.touchRun=null;pending.apply();}
   }
   cancel() {clearTimeout(this.timer);this.pending=null;}
   hide() {
