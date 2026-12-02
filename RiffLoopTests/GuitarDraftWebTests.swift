@@ -47,7 +47,7 @@ final class GuitarDraftWebTests: XCTestCase {
             document.getElementById('tab-beat').click();document.getElementById('insertBefore').click();document.getElementById('insertBefore').click();document.getElementById('undo').click();document.getElementById('redo').click();
             const frontOK=session.currentBar.beats[0].notes[0].fret===null && session.currentBar.beats[2].notes[0].fret===13;
             session.beat=2;session.string=1;render();document.getElementById('techniques').click();
-            [...document.querySelectorAll('#toolStrip button')].find(b=>b.textContent==='掌根闷音 P.M.').click();
+            [...document.querySelectorAll('#toolStrip button')].find(b=>b.getAttribute('aria-label')==='掌根闷音 P.M.').click();
             document.getElementById('appliedTechniques').click();
             const applied=document.querySelector('[data-applied="note:isPalmMute"]');
             applied.querySelectorAll('button')[1].click();const removed=!session.currentNote.effects.isPalmMute;
@@ -126,7 +126,7 @@ final class GuitarDraftWebTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(100))
         }
         let web = try XCTUnwrap(active)
-        _ = try await eval("document.querySelector('#tab-harmonic').click(); [...document.querySelectorAll('#toolStrip button')].find(b=>b.textContent==='自然泛音').click(); document.querySelector('#save').click(); true", web)
+        _ = try await eval("document.querySelector('#tab-harmonic').click(); [...document.querySelectorAll('#toolStrip button')].find(b=>b.getAttribute('aria-label')==='自然泛音').click(); document.querySelector('#save').click(); true", web)
         let saveDeadline = Date().addingTimeInterval(15)
         while Date() < saveDeadline && (try? Data(contentsOf: url)) == original {
             try await Task.sleep(for: .milliseconds(100))
