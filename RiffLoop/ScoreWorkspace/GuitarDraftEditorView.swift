@@ -19,117 +19,6 @@ enum GuitarEditorPage {
     }
 }
 
-#if DEBUG
-/// Temporary, read-only probe enabled only for the synthetic editor UI test.
-private enum GuitarEditorTouchTrace {
-    static var enabled: Bool { ProcessInfo.processInfo.environment["RIFFLOOP_EDITOR_TOUCH_TEST"] == "1" }
-    static let script = #"""
-    (()=>{
-      let count=0,pending=[],timer=0,lastInput=null,nextNode=0,helpObserved=false;
-      const pointers=new Map(),nodes=new WeakMap();
-      function identity(node){
-        if(!node)return null;
-        if(!nodes.has(node))nodes.set(node,++nextNode);
-        return {nodeToken:nodes.get(node),tag:node.nodeName||'window',id:node.id||'',
-          label:(node.getAttribute?.('aria-label')||'').slice(0,80)};
-      }
-      function state(){
-        try{
-          const helper=typeof toolHelp==='undefined'?null:toolHelp;
-          const touch=helper?.touchRun,edit=helper?.pending;
-          return {hidden:helper?.label.hidden??null,owner:identity(helper?.owner),
-            touchRun:touch?{button:identity(touch.button),id:touch.id,count:touch.count,x:touch.x,y:touch.y}:null,
-            pending:edit?{button:identity(edit.button),at:edit.at}:null};
-        }catch{return null;}
-      }
-      function flush(){
-        clearTimeout(timer);timer=0;
-        if(!pending.length)return;
-        const events=pending;pending=[];
-        try{window.webkit.messageHandlers.guitarEditor.postMessage({action:'touchTrace',events});}catch{}
-      }
-      function record(event){
-        try{
-          if(count>=150)return;
-          pending.push({sequence:++count,observedAt:performance.now(),state:state(),...event});
-          if(!timer)timer=setTimeout(flush,250);
-          if(count===150)flush();
-        }catch{}
-      }
-      function buttonAt(target){return target instanceof Element?target.closest('#toolStrip button'):null;}
-      function input(event,phase){
-        const button=buttonAt(event.target)||pointers.get(event.pointerId);
-        if(!button)return;
-        if(event.type==='pointerdown')pointers.set(event.pointerId,button);
-        lastInput={type:event.type,timeStamp:event.timeStamp,target:identity(event.target),button:identity(button)};
-        const changes=event.changedTouches?Array.from(event.changedTouches).slice(0,3).map(t=>({id:t.identifier,x:t.clientX,y:t.clientY})):null;
-        const details={...lastInput,phase,detail:event.detail??null,pointerType:event.pointerType??null,
-          isPrimary:event.isPrimary??null,pointerId:event.pointerId??null,
-          x:event.clientX??changes?.[0]?.x??null,y:event.clientY??changes?.[0]?.y??null,
-          touchCount:event.touches?.length??null,changedTouches:changes};
-        const report=phase=>record({...details,phase,defaultPrevented:event.defaultPrevented,cancelBubble:event.cancelBubble});
-        report(phase);
-        if(phase==='window-capture'){
-          queueMicrotask(()=>report('microtask'));
-          setTimeout(()=>report('after-dispatch'),0);
-        }
-        if(phase==='document-capture'&&(event.type==='pointerup'||event.type==='pointercancel'))pointers.delete(event.pointerId);
-      }
-      for(const name of ['pointerdown','pointerup','pointercancel','click','dblclick','touchstart','touchend','touchcancel']){
-        window.addEventListener(name,event=>input(event,'window-capture'),{capture:true,passive:true});
-        document.addEventListener(name,event=>input(event,'document-capture'),{capture:true,passive:true});
-      }
-      for(const name of ['click','dblclick'])document.addEventListener(name,event=>input(event,'document-bubble'),{passive:true});
-      document.addEventListener('scroll',event=>{
-        if(lastInput)record({type:'scroll',timeStamp:event.timeStamp,target:identity(event.target),
-          scrollTop:event.target.scrollTop??scrollY,scrollLeft:event.target.scrollLeft??scrollX});
-      },{capture:true,passive:true});
-      for(const name of ['blur','resize','visibilitychange']){
-        const target=name==='visibilitychange'?document:window;
-        target.addEventListener(name,event=>{
-          if(lastInput)record({type:event.type,timeStamp:event.timeStamp,target:identity(event.target),
-            visibility:document.visibilityState,width:innerWidth,height:innerHeight});
-        },{capture:true,passive:true});
-      }
-      function observeHelp(){
-        const help=document.getElementById('toolHelp');
-        if(!help||helpObserved)return !!help;
-        helpObserved=true;
-        new MutationObserver(changes=>{
-          for(const change of changes)record({type:'toolHelp.hidden',oldValue:change.oldValue,
-            currentValue:help.getAttribute('hidden'),hidden:help.hidden,text:help.textContent,lastInput});
-        }).observe(help,{attributes:true,attributeFilter:['hidden'],attributeOldValue:true});
-        return true;
-      }
-      const discovery=new MutationObserver(()=>{if(observeHelp())discovery.disconnect();});
-      discovery.observe(document,{childList:true,subtree:true});
-      window.__riffLoopInstallTouchTrace=()=>{
-        if(typeof GuitarToolHelp==='undefined')return false;
-        for(const name of ['show','hide']){
-          const original=GuitarToolHelp.prototype[name];
-          GuitarToolHelp.prototype[name]=function(...args){
-            record({type:'toolHelp.'+name,phase:'before',button:identity(args[0]),lastInput,
-              stack:(new Error().stack||'').split('\n').slice(1,6).join('\n').slice(0,1200)});
-            const result=original.apply(this,args);
-            record({type:'toolHelp.'+name,phase:'after',text:this.label.textContent,lastInput});
-            return result;
-          };
-        }
-        record({type:'probe-installed'});
-        return true;
-      };
-    })();
-    """#
-    static let install = #"""
-    (()=>{
-      let attempts=0;
-      function install(){if(!window.__riffLoopInstallTouchTrace?.()&&++attempts<10)setTimeout(install,50);}
-      install();
-    })();
-    """#
-}
-#endif
-
 struct GuitarDraftEditorView: View {
     let document: GuitarDraftDocument
     @Environment(\.dismiss) private var dismiss
@@ -163,14 +52,6 @@ private struct GuitarDraftWebEditor: UIViewRepresentable {
         config.allowsInlineMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = []
         config.userContentController.add(context.coordinator, name: "guitarEditor")
-#if DEBUG
-        if GuitarEditorTouchTrace.enabled {
-            config.userContentController.addUserScript(WKUserScript(source: GuitarEditorTouchTrace.script,
-                injectionTime: .atDocumentStart, forMainFrameOnly: true))
-            config.userContentController.addUserScript(WKUserScript(source: GuitarEditorTouchTrace.install,
-                injectionTime: .atDocumentEnd, forMainFrameOnly: true))
-        }
-#endif
         let web = WKWebView(frame: .zero, configuration: config)
         web.isOpaque = false
         web.backgroundColor = .systemBackground
@@ -202,10 +83,6 @@ private struct GuitarDraftWebEditor: UIViewRepresentable {
         private var sourceTask: Task<Void, Never>?
         private let interruption = AudioInterruptionRecovery()
         private var observers = Set<AnyCancellable>()
-#if DEBUG
-        private var touchTraceCount = 0
-        private var touchTraceBytes = 0
-#endif
 
         init(document: GuitarDraftDocument, close: @escaping () -> Void, closeDirty: @escaping () -> Void) {
             self.document = document
@@ -228,29 +105,6 @@ private struct GuitarDraftWebEditor: UIViewRepresentable {
             guard let web, message.webView === web, message.frameInfo.isMainFrame,
                   GuitarEditorPage.matches(message.frameInfo.request.url),
                   let body = message.body as? [String: Any], let action = body["action"] as? String else { return }
-#if DEBUG
-            if action == "touchTrace" {
-                guard GuitarEditorTouchTrace.enabled, touchTraceCount < 150,
-                      let events = body["events"] as? [[String: Any]] else { return }
-                let accepted = Array(events.prefix(150 - touchTraceCount))
-                guard !accepted.isEmpty else { return }
-                do {
-                    var data = Data()
-                    for event in accepted { data.append(try JSONSerialization.data(withJSONObject: event)); data.append(10) }
-                    guard data.count <= 256_000, touchTraceBytes + data.count <= 512_000 else { return }
-                    let url = FileManager.default.temporaryDirectory.appendingPathComponent("editor-touch-trace.jsonl")
-                    if touchTraceCount == 0 { try data.write(to: url, options: .atomic) }
-                    else {
-                        let handle = try FileHandle(forWritingTo: url)
-                        defer { try? handle.close() }
-                        try handle.seekToEnd(); try handle.write(contentsOf: data)
-                    }
-                    touchTraceCount += accepted.count
-                    touchTraceBytes += data.count
-                } catch { }
-                return
-            }
-#endif
             if action == "ready" {
                 do {
                     guard let root = Bundle.main.resourceURL else { return }

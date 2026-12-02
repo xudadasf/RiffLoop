@@ -50,13 +50,13 @@ final class GuitarEditorTouchTests: XCTestCase {
         XCTAssertTrue(palmMute.waitForExistence(timeout: 5))
         XCTAssertTrue(palmMute.isEnabled)
         palmMute.doubleTap()
+        let name = web.staticTexts["掌根闷音 P.M."].firstMatch
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        XCTAssertFalse(undo.isEnabled, "Asking for the symbol name must not edit the score")
         let image = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         image.name = "Technique-double-tap-mini"
         image.lifetime = .keepAlways
         add(image)
-        let name = web.staticTexts["掌根闷音 P.M."].firstMatch
-        XCTAssertTrue(name.waitForExistence(timeout: 5))
-        XCTAssertFalse(undo.isEnabled, "Asking for the symbol name must not edit the score")
         web.buttons["节奏"].firstMatch.tap()
         XCTAssertTrue(name.waitForNonExistence(timeout: 5))
         web.buttons["效果"].firstMatch.tap()
