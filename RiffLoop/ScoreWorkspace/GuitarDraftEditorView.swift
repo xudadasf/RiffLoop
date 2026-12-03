@@ -2,12 +2,14 @@ import SwiftUI
 import WebKit
 import AVFAudio
 import Combine
+import CryptoKit
 
 struct GuitarDraftDocument: Identifiable, Sendable {
     let id: UUID
     let draft: GuitarDraft
     var gpURL: URL? = nil
     var publishedHash: String? = nil
+    var referenceGPHash: String? = nil
     var didSaveGP: (@MainActor @Sendable () -> Void)? = nil
 }
 
@@ -78,6 +80,7 @@ private struct GuitarDraftWebEditor: UIViewRepresentable {
         let closeDirty: () -> Void
         private var originalGP: Data?
         private var publishedHash: String?
+        private var referenceGPHash: String?
         private var working = false
         private let sourceReader = ScoreReferenceReader()
         private var sourceTask: Task<Void, Never>?
@@ -88,6 +91,7 @@ private struct GuitarDraftWebEditor: UIViewRepresentable {
             self.document = document
             self.saved = document.draft
             self.publishedHash = document.publishedHash
+            self.referenceGPHash = document.referenceGPHash
             self.close = close
             self.closeDirty = closeDirty
             super.init()
@@ -114,7 +118,13 @@ private struct GuitarDraftWebEditor: UIViewRepresentable {
                     if let url = document.gpURL {
                         let data = try GuitarExistingFile.read(url)
                         originalGP = data
-                        load = "loadExistingGuitarGP('\(data.base64EncodedString())',JSON.parse(new TextDecoder().decode(Uint8Array.from(atob('\(schema)'),c=>c.charCodeAt(0)))))"
+                        var reference = "null"
+                        if let referenceGPHash {
+                            guard SHA256.hash(data: data).map({ String(format: "%02x", $0) }).joined() == referenceGPHash
+                            else { throw GuitarDraftStoreError.conflict }
+                            reference = "JSON.parse(new TextDecoder().decode(Uint8Array.from(atob('\(draft)'),c=>c.charCodeAt(0))))"
+                        }
+                        load = "loadExistingGuitarGP('\(data.base64EncodedString())',JSON.parse(new TextDecoder().decode(Uint8Array.from(atob('\(schema)'),c=>c.charCodeAt(0)))),\(reference))"
                     } else {
                         load = "loadGuitarDraft(JSON.parse(new TextDecoder().decode(Uint8Array.from(atob('\(draft)'),c=>c.charCodeAt(0)))),JSON.parse(new TextDecoder().decode(Uint8Array.from(atob('\(schema)'),c=>c.charCodeAt(0)))),\(document.publishedHash != nil))"
                     }
@@ -137,15 +147,22 @@ private struct GuitarDraftWebEditor: UIViewRepresentable {
                 return
             }
             if action == "cancelSource" { cancelSource(); return }
-            if action == "source", document.gpURL == nil, let token = body["token"] as? Int {
+            if action == "source", let token = body["token"] as? Int {
                 cancelSource()
                 sourceTask = Task { [weak self] in
                     guard let self else { return }
                     do {
                         guard let value = body["source"] else { throw ScoreRegionsError.invalidPage }
                         let data = try JSONSerialization.data(withJSONObject: value)
-                        let source = try JSONDecoder().decode(GuitarSource.self, from: data)
+                        var source = try JSONDecoder().decode(GuitarSource.self, from: data)
                         guard source.isValid else { throw ScoreRegionsError.invalidPage }
+                        if document.gpURL != nil {
+                            guard referenceGPHash != nil, let known = document.draft.bars.compactMap(\.source).first(where: {
+                                $0.name == source.name && $0.digest == source.digest && $0.page == source.page &&
+                                $0.region == source.region && $0.referenceTop == source.referenceTop && $0.measureLine == source.measureLine
+                            }) else { throw ScoreRegionsError.sourceChanged }
+                            source = known
+                        }
                         try await Task.sleep(for: .milliseconds(65))
                         let result = try await sourceReader.image(for: source)
                         try Task.checkCancellation()
@@ -168,7 +185,12 @@ private struct GuitarDraftWebEditor: UIViewRepresentable {
                     if action == "saveGP", let url = document.gpURL, let originalGP,
                        let encoded = body["file"] as? String, encoded.utf8.count <= 90 * 1024 * 1024,
                        let data = Data(base64Encoded: encoded) {
-                        try await GuitarExistingFile.shared.replace(url, original: originalGP, edited: data)
+                        if let referenceGPHash {
+                            self.referenceGPHash = try await GuitarPracticeFileStore(folder: url.deletingLastPathComponent())
+                                .replaceReferencedGP(data, id: document.id, original: originalGP, expectedHash: referenceGPHash)
+                        } else {
+                            try await GuitarExistingFile.shared.replace(url, original: originalGP, edited: data)
+                        }
                         self.originalGP = data
                         document.didSaveGP?()
                         reply(["saved": true, "message": "整份 GP 已保存。"])

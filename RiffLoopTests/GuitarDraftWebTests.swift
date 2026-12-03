@@ -99,14 +99,48 @@ final class GuitarDraftWebTests: XCTestCase {
     }
 
     func testOpenExistingFileEditAndSaveFromNativeWebView() async throws {
+        try await exerciseExistingFile(withLegacySource: false)
+    }
+
+    func testLegacyPublishedGPDisplaysItsActualBarsAndLoadsItsImageThroughNativeBridge() async throws {
+        try await exerciseExistingFile(withLegacySource: true)
+    }
+
+    private func exerciseExistingFile(withLegacySource: Bool) async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
-        let url = folder.appendingPathComponent("study.gp")
+        var url = folder.appendingPathComponent("study.gp")
         let model = GuitarDraft(bars: [GuitarBar(beats: [GuitarBeat(duration: 1, notes: [GuitarNote(string: 1, fret: 7)])])])
-        let original = try await ScoreDraftExporter.export(model)
-        try original.write(to: url)
-        let host = UIHostingController(rootView: GuitarDraftEditorView(document: .init(id: UUID(), draft: GuitarDraft(), gpURL: url)).environmentObject(ScoreExternalOpenCoordinator()))
+        var actual = model
+        if withLegacySource { actual.bars.append(GuitarBar()) }
+        let original = try await ScoreDraftExporter.export(actual)
+        var document = GuitarDraftDocument(id: UUID(), draft: GuitarDraft(), gpURL: url)
+        var importedImage: URL?
+        defer { if let importedImage { try? FileManager.default.removeItem(at: importedImage) } }
+        if withLegacySource {
+            let jpg = folder.appendingPathComponent(UUID().uuidString + ".jpg")
+            let image = UIGraphicsImageRenderer(size: CGSize(width: 160, height: 80)).image { ctx in
+                UIColor.white.setFill(); ctx.fill(CGRect(x: 0, y: 0, width: 160, height: 80))
+            }
+            try XCTUnwrap(image.jpegData(compressionQuality: 0.9)).write(to: jpg)
+            let sourceURL = try await ScoreWorkspaceStore().importCopy(from: jpg)
+            importedImage = sourceURL
+            let digest = try await ScoreRegionsStore(source: sourceURL).materialDigest()
+            var reference = model
+            reference.bars[0].source = .init(name: sourceURL.lastPathComponent, digest: digest, page: 0,
+                region: .init(x: 0, y: 0, width: 1, height: 1), measureLine: .init(x1: 0.1, y1: 0.8, x2: 0.9, y2: 0.8))
+            let drafts = GuitarDraftStore(folder: folder.appendingPathComponent("drafts"))
+            let id = try await drafts.create(reference)
+            let files = GuitarPracticeFileStore(folder: folder, receipts: folder.appendingPathComponent("receipts"), drafts: drafts)
+            let published = try await files.publish(original, id: id)
+            url = published.url
+            let linked = await files.editableDocument(for: url)
+            document = try XCTUnwrap(linked)
+        } else {
+            try original.write(to: url)
+        }
+        let host = UIHostingController(rootView: GuitarDraftEditorView(document: document).environmentObject(ScoreExternalOpenCoordinator()))
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
         let previous = scene.windows.first(where: \.isKeyWindow)
         let window = UIWindow(windowScene: scene)
@@ -126,6 +160,35 @@ final class GuitarDraftWebTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(100))
         }
         let web = try XCTUnwrap(active)
+        if withLegacySource {
+            let barCount = try await eval("session.draft.bars.length", web)
+            XCTAssertEqual(barCount as? Int, 2)
+            _ = try await eval("document.querySelector('#source').click(); true", web)
+            let deadline = Date().addingTimeInterval(10)
+            var displayed = false
+            while Date() < deadline {
+                displayed = (try await eval("""
+                    (() => {
+                        const url = document.querySelector('#sourceImage').getAttribute('href');
+                        if (!url?.startsWith('data:image/jpeg;base64,')) return false;
+                        if (!window.verifiedSourceImage) {
+                            window.verifiedSourceImage = new Image();
+                            window.verifiedSourceImage.src = url;
+                        }
+                        return window.verifiedSourceImage.naturalWidth > 0 &&
+                            document.querySelector('#sourceFigure').getBoundingClientRect().height > 0 &&
+                            document.querySelector('#sourceMeasure').x2.baseVal.value >
+                            document.querySelector('#sourceMeasure').x1.baseVal.value;
+                    })()
+                    """, web)) as? Bool == true
+                if displayed { break }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            XCTAssertTrue(displayed, "The real message handler must return the material JPEG")
+            let unmatched = try await eval("document.querySelector('#next').click(); document.querySelector('#sourceLabel').textContent", web)
+            XCTAssertEqual(unmatched as? String, "此小节没有对应原图")
+            return
+        }
         _ = try await eval("document.querySelector('#tab-harmonic').click(); [...document.querySelectorAll('#toolStrip button')].find(b=>b.getAttribute('aria-label')==='自然泛音').click(); document.querySelector('#save').click(); true", web)
         let saveDeadline = Date().addingTimeInterval(15)
         while Date() < saveDeadline && (try? Data(contentsOf: url)) == original {

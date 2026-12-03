@@ -92,17 +92,6 @@ struct ScoreWorkspaceView: View {
 
     var body: some View {
         List {
-            Section {
-                Text("在这里准备 PDF、照片或截图。素材会复制到制谱工作区，原文件不会被修改。")
-                    .foregroundStyle(.secondary)
-            }
-            Section {
-                NavigationLink("电吉他识别草稿与编辑") { GuitarDraftLibraryView() }
-                NavigationLink("旧版节奏草稿") { ScoreDraftLibraryView() }
-                NavigationLink("区域顺序与间隔") {
-                    ScoreSequenceLibraryView()
-                }
-            }
             Section("素材（按名称排列）") {
                 if model.files.isEmpty {
                     Text("还没有素材，请先从文件或照片中导入。")
@@ -137,6 +126,11 @@ struct ScoreWorkspaceView: View {
                     .buttonStyle(.borderless)
                     .disabled(model.isWorking)
                 }
+            }
+            Section("草稿与编排") {
+                NavigationLink("电吉他草稿") { GuitarDraftLibraryView() }
+                NavigationLink("区域顺序与间隔") { ScoreSequenceLibraryView() }
+                NavigationLink("旧版节奏草稿") { ScoreDraftLibraryView() }
             }
         }
         .navigationTitle("识别与编辑")

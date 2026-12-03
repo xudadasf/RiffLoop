@@ -9,6 +9,8 @@ actor GuitarPracticeFileStore {
         var current: String?
         var pending: String?
         var draftRevision: UUID? = nil
+        // In-place GP edits keep their picture association without authorizing a draft export to overwrite them.
+        var editedHashes: [String]? = nil
         func write(to url: URL) throws { try JSONEncoder().encode(self).write(to: url, options: .atomic) }
     }
     private let folder: URL
@@ -41,11 +43,40 @@ actor GuitarPracticeFileStore {
               let bytes = try? readRegular(receipts.appendingPathComponent(id.uuidString + ".json"), maximum: 2048),
               let receipt = try? JSONDecoder().decode(Receipt.self, from: bytes) else { return nil }
         let hash = digest(data)
-        guard hash == receipt.current || hash == receipt.pending,
-              (receipt.pending == nil || receipt.pending == hash),
-              let revision = receipt.draftRevision,
-              let draft = try? await drafts.load(id), draft.editRevision == revision else { return nil }
-        return GuitarDraftDocument(id: id, draft: draft, publishedHash: hash)
+        let published = hash == receipt.current || hash == receipt.pending
+        guard published || receipt.editedHashes?.contains(hash) == true,
+              let draft = try? await drafts.load(id) else { return nil }
+        if published, receipt.pending == nil || receipt.pending == hash,
+           let revision = receipt.draftRevision, draft.editRevision == revision {
+            return GuitarDraftDocument(id: id, draft: draft, publishedHash: hash)
+        }
+        guard draft.bars.contains(where: { $0.source != nil }) else { return nil }
+        return GuitarDraftDocument(id: id, draft: draft, gpURL: url, referenceGPHash: hash)
+    }
+
+    func replaceReferencedGP(_ edited: Data, id: UUID, original: Data, expectedHash: String) throws -> String {
+        Self.lock.lock()
+        defer { Self.lock.unlock() }
+        let target = folder.appendingPathComponent(Self.fileName(id))
+        let receiptURL = receipts.appendingPathComponent(id.uuidString + ".json")
+        guard edited.count <= 8 * 1024 * 1024, edited.starts(with: [0x50,0x4b,0x03,0x04]),
+              digest(original) == expectedHash else { throw GuitarDraftStoreError.invalidFile }
+        return try GuitarExistingFile.coordinatingReplacement(at: target) { coordinated in
+            var receipt = try JSONDecoder().decode(Receipt.self, from: readRegular(receiptURL, maximum: 2048))
+            guard coordinated.lastPathComponent == target.lastPathComponent,
+                  try GuitarExistingFile.read(coordinated) == original,
+                  expectedHash == receipt.current || expectedHash == receipt.pending || receipt.editedHashes?.contains(expectedHash) == true
+            else { throw GuitarDraftStoreError.conflict }
+            if edited == original { return expectedHash }
+            let hash = digest(edited)
+            // Stage both identities so interruption before or after the atomic write can be recovered.
+            receipt.editedHashes = [expectedHash, hash]
+            try writeReceipt(receipt, receiptURL)
+            try edited.write(to: coordinated, options: .atomic)
+            receipt.editedHashes = [hash]
+            try? writeReceipt(receipt, receiptURL)
+            return hash
+        }
     }
     struct Publication: Sendable {
         let url: URL

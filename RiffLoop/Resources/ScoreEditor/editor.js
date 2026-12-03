@@ -25,6 +25,7 @@ const reference = new GuitarSourceReference(send, ({open,label,image,token,width
   }else figure.setAttribute('aria-label','当前识别区域的原谱');
 });
 window.guitarSourceReply=result=>reference.receive(result);
+function currentSource(){return existingGP?existingGP.sources?.[session.bar]:session.currentBar.source;}
 function perform(fn,keepDigits=false){
   if(busy)return;
   surface?.pause();
@@ -75,8 +76,8 @@ function render(reveal=false){if(!session)return;session.clamp();const d=session
   const beatCount=Number((actual/960).toFixed(3));
   $('timing').textContent=expected===null?`自由拍 · ${beatCount} 拍`:
     `${bar.numerator??d.numerator}/${bar.denominator??d.denominator} · ${beatCount} / ${Number((expected/960).toFixed(3))} 拍${mismatch?' · 时值未齐':''}`;
-  $('source').disabled=!bar.source&&!reference.open;
-  reference.follow(bar.source);
+  $('source').disabled=!currentSource()&&!existingGP?.hasSources&&!reference.open;
+  reference.follow(currentSource());
   status('');
   refreshTools();
   surface.update(d,session,schema,reveal);if(!playing)surface.seekSelection();
@@ -91,7 +92,7 @@ function noteRangeLabel(){return `已选 ${session.targets('note').length} 个�
 function previewRange(first,last){
   if(typeof first==='number')session.selectBars(first,last);
   else session.selectNotes(first,last);
-  reference.follow(session.currentBar.source);
+  reference.follow(currentSource());
   surface.paintBarRange();
   surface.paintNoteRange();
   $('selection').textContent=session.noteRange?noteRangeLabel():barRangeLabel();
@@ -133,11 +134,15 @@ window.loadGuitarDraft=(draft,techniques,published=false)=>{
 window.loadEditorSoundFont=base64=>{
   if(surface)surface.loadSoundFont(Uint8Array.from(atob(base64),c=>c.charCodeAt(0)));else pendingFont=base64;
 };
-window.loadExistingGuitarGP=(encoded,techniques)=>{
+window.loadExistingGuitarGP=(encoded,techniques,referenceDraft=null)=>{
   const bytes=Uint8Array.from(atob(encoded),c=>c.charCodeAt(0));
   const file=GuitarGP.open(bytes,techniques);
   function select(option){
     existingGP=GuitarGP.select(file,option);
+    if(referenceDraft && option.slot===0 && option.voice===0){
+      existingGP.sources=GuitarSourceReference.matchGPBars(existingGP.draft,referenceDraft);
+      existingGP.hasSources=existingGP.sources.some(Boolean);
+    }
     $('panel').close();$('panelClose').textContent='完成';loadGuitarDraft(existingGP.draft,techniques);
     $('settings').disabled=true;$('bars').disabled=true;
     $('selection').title=option.label;
@@ -176,8 +181,8 @@ $('exportGP').onclick=exportDraft;
 $('prev').onclick=()=>perform(()=>{session.clearSelection();session.bar--;session.beat=0;});$('next').onclick=()=>perform(()=>{session.clearSelection();session.bar++;session.beat=0;});$('barChoice').onchange=e=>perform(()=>{session.clearSelection();session.bar=Number(e.target.value);session.beat=0;});
 function toggleReference(open){
   if(!session)return;
-  reference.setOpen(open,session.currentBar.source);
-  $('source').disabled=!session.currentBar.source&&!open;
+  reference.setOpen(open,currentSource());
+  $('source').disabled=!currentSource()&&!existingGP?.hasSources&&!open;
   if(open)requestAnimationFrame(()=>surface?.revealSelection());
 }
 $('source').onclick=()=>toggleReference(!reference.open);

@@ -1,6 +1,16 @@
 const assert=require('node:assert/strict');
 {
   const Reference=require('../RiffLoop/Resources/ScoreEditor/source-reference.js');
+  const fromChords=(bars)=>({capo:0,tuning:[40,45,50,55,59,64],bars:bars.map((frets,i)=>({
+    source:{page:i,region:{id:'frame'}},
+    beats:frets.map(fret=>({duration:4,notes:fret==null?[]:[{string:1,fret}]}))
+  }))});
+  const align=(gp,src)=>Reference.matchGPBars(fromChords(gp),fromChords(src)).map(s=>s?.page??null);
+  assert.deepEqual(align([[3],[7],[7],[8]],[[3],[7],[8]]),[0,null,null,2],'Repeated GPs have two equally plausible locations');
+  const original=Array.from({length:13},(_,i)=>[i,i+1,i+2,i+3]);
+  const adjusted=structuredClone(original);adjusted[9][2]=30;adjusted.splice(11,0,[null,null,null,null]);
+  assert.deepEqual(align(adjusted,original),[0,1,2,3,4,5,6,7,8,9,10,null,11,12]);
+  assert.deepEqual(Reference.matchGPBars(fromChords([[3]]),null),[]);
   const requests=[],frames=[];
   const ref=new Reference((action,payload)=>requests.push({action,...payload}),frame=>frames.push(frame));
   const source={name:'sheet.pdf',digest:'a',page:0,region:{id:'one',x:.1,y:.3,width:.8,height:.12}};

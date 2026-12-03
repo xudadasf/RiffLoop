@@ -86,6 +86,45 @@ final class GuitarPracticeFileStoreTests: XCTestCase {
         XCTAssertNil(legacyGP, "Old GP receipts cannot establish that an independently edited draft matches the GP bytes")
     }
 
+    func testLegacyPublishedGPOpensActualFileAndKeepsReadOnlySourceWhenEdited() async throws {
+        let root = try folder(); defer { try? FileManager.default.removeItem(at: root) }
+        let drafts = GuitarDraftStore(folder: root.appendingPathComponent("drafts"))
+        let src = GuitarSource(name: "tab.jpg", digest: String(repeating: "a", count: 64), page: 0,
+                               region: ScoreRegion(x: 0, y: 0, width: 1, height: 1))
+        let draft = GuitarDraft(bars: [GuitarBar(source: src)])
+        let id = try await drafts.create(draft)
+        let store = GuitarPracticeFileStore(folder: root.appendingPathComponent("scores"),
+                                            receipts: root.appendingPathComponent("receipts"), drafts: drafts)
+        let old = try await store.publish(data(1), id: id)
+        let before = await store.editableDocument(for: old.url)
+        XCTAssertEqual(before?.gpURL, old.url)
+        XCTAssertEqual(before?.draft.bars.first?.source, src)
+        XCTAssertNil(before?.publishedHash)
+        let opened = try XCTUnwrap(before?.referenceGPHash)
+        let edited = try await store.replaceReferencedGP(data(2), id: id, original: data(1), expectedHash: opened)
+        let reopened = await store.editableDocument(for: old.url)
+        XCTAssertEqual(reopened?.referenceGPHash, edited)
+        XCTAssertEqual(reopened?.gpURL, old.url)
+        XCTAssertEqual(reopened?.draft.bars.first?.source, src)
+        do {
+            _ = try await store.replaceReferencedGP(data(3), id: id, original: data(1), expectedHash: opened)
+            XCTFail("A stale GP editor overwrote the newer file")
+        } catch GuitarDraftStoreError.conflict { }
+        do {
+            _ = try await store.publish(data(3), id: id)
+            XCTFail("A source association is not permission to overwrite live GP edits with the draft")
+        } catch GuitarDraftStoreError.conflict { }
+        XCTAssertEqual(try Data(contentsOf: old.url), data(2))
+        try data(4).write(to: old.url)
+        let external = await store.editableDocument(for: old.url)
+        XCTAssertNil(external, "An unrecognised external file cannot claim the source")
+        do {
+            _ = try await store.replaceReferencedGP(data(3), id: id, original: data(2), expectedHash: edited)
+            XCTFail("External change was overwritten")
+        } catch GuitarDraftStoreError.conflict { }
+        XCTAssertEqual(try Data(contentsOf: old.url), data(4))
+    }
+
     func testInterruptedReceiptCanRecoverWithoutAnotherFile() async throws {
         let root = try folder(); defer { try? FileManager.default.removeItem(at: root) }
         let receipts = root.appendingPathComponent("receipts"), store = GuitarPracticeFileStore(folder: root, receipts: receipts), id = UUID()
