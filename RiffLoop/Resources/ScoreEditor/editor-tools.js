@@ -9,7 +9,7 @@ const techniqueSymbols={
   ppp:0xE52A,pp:0xE52B,p:0xE520,mp:0xE52C,mf:0xE52D,f:0xE522,ff:0xE52F,fff:0xE530,
   '渐强':{path:'M28 8 L4 16 L28 24'},'渐弱':{path:'M4 8 L28 16 L4 24'},
   '音量渐入':0xE843,'音量渐出':0xE844,'音量起伏':0xE845,'保持音':0xE4A4,
-  '虚音':{text:'(♩)'},'闷音 X':{text:'×'},'下拨':{text:'Π'},'上拨':{text:'V'},
+  '虚音':{text:'(♩)'},'死音 X':{text:'×'},'下拨':{text:'Π'},'上拨':{text:'V'},
   '琶音上行':{text:'↟'},'琶音下行':{text:'↡'},'向下扫弦':{text:'↓'},'向上扫弦':{text:'↑'},
   '轮扫':{text:'rasg.'},'扫弦间隔':{text:'↕ ♪'},
   '击勾弦 H/P':{path:'M3 25 Q16 13 29 25',text:'H/P'},
@@ -96,7 +96,10 @@ function buildTools(){
     effect('渐强','beat','crescendo',1);effect('渐弱','beat','crescendo',2);effect('音量渐入','beat','fade',1);effect('音量渐出','beat','fade',2);effect('音量起伏','beat','fade',3);
   }else if(activeTool==='articulation'){
     effect('重音','note','accentuated',1,0,0xE4A0);effect('强重音','note','accentuated',2,0,0xE4AC);effect('断音','note','isStaccato',1,0,0xE4A2);effect('保持音','note','accentuated',3);
-    effect('虚音','note','isGhost');effect('闷音 X','note','isDead');effect('下拨','beat','pickStroke',2);effect('上拨','beat','pickStroke',1);
+    effect('虚音','note','isGhost');
+    tool('死音 X',()=>session.toggleDeadNote(),{disabled:()=>!!session.anchor&&noteReady(),
+      active:()=>{const notes=session.targets('note');return !!notes.length&&notes.every(n=>n.effects.isDead);}});
+    effect('下拨','beat','pickStroke',2);effect('上拨','beat','pickStroke',1);
     effect('琶音上行','beat','brushType',3);effect('琶音下行','beat','brushType',4);effect('向下扫弦','beat','brushType',2);effect('向上扫弦','beat','brushType',1);
     tool('轮扫',()=>openAdvanced(['beat:rasgueado']));tool('扫弦间隔',()=>openAdvanced(['beat:brushDuration']));
   }else if(activeTool==='effect'){
@@ -161,6 +164,7 @@ function searchTools(){
     for(const b of $('toolTabs').querySelectorAll('[role=tab]')){const on=b.dataset.tool===activeTool;b.setAttribute('aria-selected',String(on));b.classList.toggle('active',on);}
   }
   const aliases={
+    '死音 X':'闷音 制音 切音 哑音 闷音扫弦 扫弦闷音 dead note ×',
     '击勾弦 H/P':'击弦 钩弦 勾弦 hammer-on pull-off',
     '掌根闷音 P.M.':'palm mute','延音':'延音线 tie','揉弦':'vibrato',
     '轮扫':'rasgueado','颤音':'trill','摇把曲线':'摇杆 whammy',

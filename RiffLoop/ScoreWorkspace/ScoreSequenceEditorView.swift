@@ -158,10 +158,7 @@ struct ScoreSequenceEditorView: View {
             if active { externalOpen.beginRegionEditing() }
             else if generated == nil { externalOpen.endRegionEditing() }
         }
-        .confirmationDialog("放弃未保存的修改？", isPresented: $confirmDiscard, titleVisibility: .visible) {
-            Button("放弃修改", role: .destructive) { dismiss() }
-            Button("继续编辑", role: .cancel) { }
-        }
+        .scoreEditorExitAlert(isPresented: $confirmDiscard) { dismiss() }
     }
 
     private func sourceDescription(_ entry: ScoreSequenceEntry) -> String {

@@ -79,14 +79,21 @@ async function main() {
       const shared = GuitarArchive.replace(two,new XMLSerializer().serializeToString(doc));
       const editing = open(shared);
       editing.editor.setFret(12);
+      editing.editor.string=2;
+      editing.editor.toggleDeadNote();
+      editing.editor.setEffect('beat','brushType',2);
       const saved = editing.save();
       const final = xml(saved);
       const finalRefs = [...final.querySelectorAll('Voice > Beats')].map(n=>n.textContent);
       const otherOriginal = finalRefs[1] === sharedId && finalRefs[0] !== finalRefs[1] &&
         doc.querySelector('Beat[id="'+sharedId+'"]').isEqualNode(final.querySelector('Beat[id="'+sharedId+'"]'));
       const frets = score(saved).tracks.map(t=>t.staves[0].bars[0].voices[0].beats[0].notes[0].fret);
+      const chords = score(saved).tracks.map(t=>{
+        const beat=t.staves[0].bars[0].voices[0].beats[0];
+        return [beat.brushType,...beat.notes.map(n=>[7-n.string,n.isDead])];
+      });
       return {noop, pitch, pitches, customNode, firstNote, originalCounts:counts(original), repeatedCounts:counts(repeated),
-        otherOriginal, frets, customNotation:[...final.querySelectorAll('CustomNotation')].map(n=>n.textContent)};
+        otherOriginal, frets, chords, customNotation:[...final.querySelectorAll('CustomNotation')].map(n=>n.textContent)};
     }, require(path.join(editor, 'techniques.json')));
     assert.equal(result.noop, true);
     assert.equal(result.pitch, 76);
@@ -96,6 +103,7 @@ async function main() {
     assert.deepEqual(result.repeatedCounts, result.originalCounts);
     assert.equal(result.otherOriginal, true);
     assert.deepEqual(result.frets, [12,7]);
+    assert.deepEqual(result.chords, [[2,[1,false],[2,true]],[0,[1,false]]]);
     assert.deepEqual(result.customNotation, ['keep','keep']);
     console.log('Existing GP roundtrips passed: harmonic nodes, rest-only guitar, shared records and repeated saves.');
   } finally {

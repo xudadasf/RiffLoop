@@ -8,7 +8,7 @@ class GuitarSourceReference {
        gp.capo!==draft.capo || JSON.stringify(gp.tuning)!==JSON.stringify(draft.tuning))return [];
     this.indexLegacyBars(draft.bars);
     const signature=bar=>{
-      const notes=bar.beats.map(b=>b.notes.map(n=>n.string+':'+n.fret).sort().join(','));
+      const notes=bar.beats.map(b=>b.notes.map(n=>n.string+':'+(n.effects?.isDead?'X':n.fret)).sort().join(','));
       const attacks=notes.filter(Boolean);
       return {attacks,pitches:attacks.join('|'),rhythm:bar.beats.map((b,i)=>
         [notes[i],b.duration,b.dots,b.tupletNumerator,b.tupletDenominator].join('/')).join('|')};

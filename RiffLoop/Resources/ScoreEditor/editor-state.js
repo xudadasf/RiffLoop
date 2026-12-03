@@ -61,6 +61,9 @@ class Session {
     const key=bar+':'+beat;
     picks[key]=(picks[key]||0)^(1<<string);
     if(!picks[key])delete picks[key];
+    this.setPickedNotes(picks);
+  }
+  setPickedNotes(picks){
     const positions=Object.keys(picks).map(k=>k.split(':').map(Number)).sort((a,b)=>a[0]-b[0]||a[1]-b[1]);
     if(!positions.length){this.clearSelection();return;}
     const point=([bar,beat])=>({bar,beat,string:this.draft.bars[bar].beats[beat].notes.find(n=>picks[bar+':'+beat]&(1<<n.string)).string});
@@ -134,13 +137,44 @@ class Session {
     this.change(()=>targets.forEach(t=>{t.effects[id]=value;}));
   }
   toggleEffect(scope,id,value=1,defaultValue=0){const targets=this.effectTargets(scope,id,value);if(this.anchor&&!targets.length)throw Error('请选择连续的同弦音符，延音还需要同品。');if(!targets.length)throw Error('先在当前弦输入品位，或选中已有音符。');const next=targets.every(t=>(t.effects[id]??defaultValue)===value)?defaultValue:value;this.change(()=>targets.forEach(t=>{t.effects[id]=next;}));}
+  toggleDeadNote(){
+    if(this.anchor||this.currentNote){
+      const notes=this.targets('note');
+      if(notes.length&&notes.every(n=>n.effects.isDead))this.removeEffect('note','isDead');
+      else this.toggleEffect('note','isDead');
+      return;
+    }
+    this.change(()=>{
+      const muted=note(this.string,null);
+      muted.effects.isDead=1;
+      muted.enteredAsDead=true;
+      this.currentBeat.notes.push(muted);
+    });
+  }
+  restoreEmptyStrings(targets){
+    const selected=new Set(targets);
+    const unpitched=new Set([...selected].filter(n=>n.enteredAsDead===true&&n.fret==null));
+    if(!unpitched.size)return;
+    const remaining={};
+    for(const {bar,beat,value} of this.rangeEntries()){
+      value.notes=value.notes.filter(n=>!unpitched.has(n));
+      if(this.noteRange){
+        const mask=value.notes.reduce((mask,n)=>selected.has(n)?mask|(1<<n.string):mask,0);
+        if(mask)remaining[bar+':'+beat]=mask;
+      }
+    }
+    if(this.noteRange)this.setPickedNotes(remaining);
+  }
   removeEffect(scope,id,{includeBoundary=false}={}){
     let targets=this.targets(scope);
     if(!includeBoundary&&this.anchor&&['isTieDestination','isHammerPullOrigin','isLegatoOrigin','slideOutType'].includes(id)){
       const internal=new Set(this.effectTargets(scope,id,1));
       targets=targets.filter(t=>internal.has(t)||id==='slideOutType'&&![1,2].includes(t.effects[id]));
     }
-    this.change(()=>targets.forEach(t=>{delete t.effects[id];const dependent={harmonicType:'harmonicValue',trillValue:'trillSpeed',brushType:'brushDuration'}[id];if(dependent)delete t.effects[dependent];}));}
+    this.change(()=>{
+      targets.forEach(t=>{delete t.effects[id];const dependent={harmonicType:'harmonicValue',trillValue:'trillSpeed',brushType:'brushDuration'}[id];if(dependent)delete t.effects[dependent];});
+      if(id==='isDead')this.restoreEmptyStrings(targets);
+    });}
   setCurve(scope,points){const targets=this.targets(scope);if(!targets.length)throw Error('先选中已有音符。');this.change(()=>targets.forEach(t=>{t[scope==='note'?'bend':'whammy']=copy(points);if(!points.length)delete t.effects[scope==='note'?'bendStyle':'whammyStyle'];}));}
   clearTechniques(){
     this.change(()=>{
@@ -152,6 +186,7 @@ class Session {
         b.effects=grace?{graceType:grace}:{};
         b.whammy=[];b.tremolo=0;
       }
+      this.restoreEmptyStrings(selected);
     });
   }
   setDuration(duration){this.change(()=>this.selectedBeats.forEach(b=>{b.duration=duration;b.review=b.review.filter(x=>!x.includes('时值'));}));}
@@ -192,10 +227,10 @@ class Session {
   }
   setFret(fret){
     if(this.noteRange){
-      this.change(()=>this.targets('note').forEach(n=>{n.fret=fret;n.review=[];}));
+      this.change(()=>this.targets('note').forEach(n=>{n.fret=fret;n.review=[];delete n.enteredAsDead;}));
       return;
     }
-    if(this.anchor?.wholeBars)throw Error('请轻点要输入品位的弦位。整段移调可在“音符”中升降半音。');this.change(()=>{let n=this.currentNote;if(!n){n=note(this.string,fret);this.currentBeat.notes.push(n);}n.fret=fret;n.review=[];});}
+    if(this.anchor?.wholeBars)throw Error('请轻点要输入品位的弦位。整段移调可在“音符”中升降半音。');this.change(()=>{let n=this.currentNote;if(!n){n=note(this.string,fret);this.currentBeat.notes.push(n);}n.fret=fret;n.review=[];delete n.enteredAsDead;});}
   rest(){this.change(()=>{this.currentBeat.notes=[];});}
   deleteNote(){this.change(()=>{this.currentBeat.notes=this.currentBeat.notes.filter(n=>n.string!==this.string);});}
   insertBeat(after=false,noteEntry=false){this.change(()=>{if(this.anchor){const at=after?this.lastBeat:this.firstBeat;this.bar=after?this.lastBar:this.firstBar;this.beat=at;}this.clearSelection();const old=this.currentBeat,b=beat(old.duration);b.dots=old.dots;b.tupletNumerator=old.tupletNumerator;b.tupletDenominator=old.tupletDenominator;if(noteEntry){const n=note(this.string,null);n.review=['请输入新音符的品位'];b.notes=[n];}this.currentBar.beats.splice(this.beat+(after?1:0),0,b);if(after)this.beat++;});}

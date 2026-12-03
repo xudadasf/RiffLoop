@@ -84,10 +84,7 @@ struct ScoreDraftEditorView: View {
                 }
             }.interactiveDismissDisabled()
         }
-        .confirmationDialog("放弃未保存的修改？", isPresented: $confirmDiscard, titleVisibility: .visible) {
-            Button("放弃并关闭", role: .destructive) { dismiss() }
-            Button("继续编辑", role: .cancel) { }
-        }
+        .scoreEditorExitAlert(isPresented: $confirmDiscard) { dismiss() }
         .confirmationDialog("删除第 \(bar + 1) 小节？", isPresented: $confirmDeleteBar, titleVisibility: .visible) {
             Button("删除小节", role: .destructive) {
                 if model.removeBar(at: bar) { bar = min(bar, model.editor.draft.bars.count - 1) }

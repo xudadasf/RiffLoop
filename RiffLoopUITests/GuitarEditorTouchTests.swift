@@ -16,10 +16,15 @@ final class GuitarEditorTouchTests: XCTestCase {
         let query = web.searchFields["搜索技巧名称或符号"].firstMatch
         XCTAssertTrue(query.waitForExistence(timeout: 5))
         query.tap()
-        query.typeText("P.M.")
+        query.typeText("P")
+        let done = web.buttons["完成"].firstMatch
+        XCTAssertTrue(done.isHittable)
+        let doneTop = done.frame.minY
+        query.typeText(".M.")
         let result = web.buttons["掌根闷音 P.M."].firstMatch
         XCTAssertTrue(result.waitForExistence(timeout: 5))
         XCTAssertTrue(result.isEnabled)
+        XCTAssertEqual(done.frame.minY, doneTop, accuracy: 1, "Filtering with the keyboard open must not move the sheet")
         let image = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         image.name = "Technique-search-keyboard-mini"
         image.lifetime = .keepAlways

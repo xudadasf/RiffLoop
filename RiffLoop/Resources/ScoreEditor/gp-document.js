@@ -259,9 +259,9 @@ const GuitarGP=(()=>{
         for(const id of Object.keys(b.effects)){
           if(id!=='sustainPedal'&&actual[j][id]!==wantedBeat[id])throw Error('重读后拍位技巧 '+id+' 变化，原谱已保留。');
         }
-        for(const n of b.notes.filter(n=>n.fret!=null)){
+        for(const n of b.notes){
           const saved=actual[j].notes.find(x=>7-x.string===n.string);
-          if(!saved||saved.fret!==n.fret)throw Error('重读后弦位或品位变化，原谱已保留。');
+          if(!saved||saved.fret!==(n.fret??0))throw Error('重读后弦位或品位变化，原谱已保留。');
           const want=desiredBar.voices[0].beats[j].notes.find(x=>7-x.string===n.string);
           for(const id of Object.keys(n.effects)){
             if(want&&saved[id]!==want[id])throw Error('重读后音符技巧 '+id+' 变化，原谱已保留。');

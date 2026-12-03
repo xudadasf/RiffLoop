@@ -145,6 +145,54 @@ assert.equal(audio(reopen(natural)).notes[0].noteKey,76);
 const attacksAndReleases=file=>file.tracks.flatMap(t=>t.events)
   .filter(e=>e instanceof a.midi.NoteOnEvent||e instanceof a.midi.NoteOffEvent)
   .map(e=>[e instanceof a.midi.NoteOnEvent?'on':'off',e.tick,e.noteKey]);
+for(const direction of [1,2]){
+  const chord=beat(4,[note(2,7)],{effects:{brushType:direction,brushDuration:120}});
+  const d=draft([[chord,beat(4,[note(1,0)]),beat(2)]]),editor=new edit.Session(d,value=>core.validate(value,schema,false));
+  editor.toggleDeadNote();
+  const notes=editor.currentBeat.notes;
+  assert.deepEqual(notes.map(n=>[n.string,n.fret,!!n.effects.isDead]),[[2,7,false],[1,null,true]]);
+  const restored=new edit.Session(JSON.parse(JSON.stringify(editor.draft)),editor.validate);
+  restored.toggleDeadNote();
+  assert.deepEqual(restored.draft,d,'Tapping a newly entered X again restores the empty string after saving');
+  restored.undo();restored.removeEffect('note','isDead');
+  assert.deepEqual(restored.draft,d,'Removing X from applied techniques also restores the empty string');
+  restored.undo();restored.clearTechniques();
+  assert.deepEqual(restored.currentBeat.notes,chord.notes);
+  for(const originalFret of [null,0,7]){
+    restored.setFret(originalFret);
+    const before=JSON.stringify(restored.draft);
+    restored.toggleDeadNote();restored.toggleDeadNote();
+    assert.equal(JSON.stringify(restored.draft),before,'Existing unknown and numbered notes survive adding and removing X');
+  }
+  const score=reopen(editor.draft);
+  const savedBeat=score.tracks[0].staves[0].bars[0].voices[0].beats[0];
+  assert.equal(savedBeat.brushType,direction);
+  assert.deepEqual(savedBeat.notes.map(n=>[7-n.string,n.isDead]).sort((a,b)=>a[0]-b[0]),[[1,true],[2,false]]);
+  const preview=attacksAndReleases(audio(core.makeScore(a,editor.draft,schema,false)).midi);
+  assert.deepEqual(preview,attacksAndReleases(audio(score).midi));
+  const length=key=>preview.find(e=>e[0]==='off'&&e[2]===key)[1]-preview.find(e=>e[0]==='on'&&e[2]===key)[1];
+  assert.ok(length(64)>0&&length(64)<length(66)/4,'Dead string cuts off independently of the ringing string');
+  assert.deepEqual(preview.filter(e=>e[2]===64&&e[1]>=960),[['on',960,64],['off',1920,64]],'Following open string keeps its attack and release');
+  editor.setEffect('beat','brushDuration',960);
+  const edge=attacksAndReleases(audio(reopen(editor.draft)).midi).filter(e=>e[2]===64);
+  assert.ok(edge[0][1]<edge[1][1]&&edge[1][1]<=960,'Even an oversized brush releases X before the next beat plays');
+  editor.undo();
+  editor.undo();
+  assert.deepEqual(editor.draft,d,'A single undo removes the entire inserted X');
+}
+for(const keepFretted of [false,true]){
+  const d=draft([[beat(4),beat(4),beat(4,[note(1,5,{isDead:1})]),beat(4,[note(1,9)])]]);
+  const editor=new edit.Session(d,value=>core.validate(value,schema,false));
+  editor.toggleDeadNote();editor.beat=1;editor.toggleDeadNote();
+  const first={bar:0,beat:0,string:1};editor.selectNotes(first,first);
+  editor.togglePickedNote(0,1,1);
+  if(keepFretted)editor.togglePickedNote(0,2,1);
+  editor.toggleDeadNote();
+  if(keepFretted)assert.deepEqual(editor.targets('note').map(n=>n.fret),[5]);
+  else assert.equal(editor.anchor,null);
+  editor.togglePickedNote(0,3,1);
+  assert.ok(editor.targets('note').some(n=>n.fret===9),'Picking another note after removing selected X entries works');
+}
 for(const extra of [{isPalmMute:1},{isStaccato:1},{harmonicType:1}]){
   const d=draft([[beat(4,[note(1,7,{trillValue:9,trillSpeed:32,...extra}),note(2,5)]),beat(4,[note(1,8)]),beat(2)]]);
   const printed=core.makeScore(a,d,schema,false),preview=audio(printed).midi;

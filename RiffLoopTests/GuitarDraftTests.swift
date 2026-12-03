@@ -8,11 +8,14 @@ final class GuitarDraftTests: XCTestCase {
         let store = GuitarDraftStore(folder: folder)
         var draft = GuitarDraft(tempo: 70, numerator: 3, denominator: 4,
                                bars: [GuitarBar(beats: [GuitarBeat(notes: [GuitarNote(string: 1, fret: nil, review: ["待核对"])]), GuitarBeat(duration: 2)])])
+        draft.bars[0].beats[0].notes.append(GuitarNote(string: 2, fret: nil, effects: ["isDead": 1], enteredAsDead: true))
         XCTAssertTrue(draft.isComplete)
         let id = try await store.create(draft)
         let restored = try await store.load(id)
         XCTAssertEqual(restored, draft)
         XCTAssertNil(restored.bars[0].beats[0].notes[0].fret)
+        XCTAssertNil(restored.bars[0].beats[0].notes[0].enteredAsDead)
+        XCTAssertEqual(restored.bars[0].beats[0].notes[1].enteredAsDead, true)
         draft.bars[0].beats[0].notes[0].fret = 13
         try await store.update(draft, id: id, replacing: restored)
         do { try await store.update(restored, id: id, replacing: restored); XCTFail("Stale editor must not replace current edits") } catch { }

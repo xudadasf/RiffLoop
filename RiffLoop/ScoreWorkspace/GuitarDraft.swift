@@ -12,6 +12,8 @@ struct GuitarNote: Codable, Equatable, Sendable {
     var effects: [String: Double] = [:]
     var bend: [GuitarCurvePoint] = []
     var review: [String] = []
+    /// A dead note entered on an empty string returns to empty when X is removed.
+    var enteredAsDead: Bool?
 }
 
 struct GuitarBeat: Codable, Equatable, Sendable {

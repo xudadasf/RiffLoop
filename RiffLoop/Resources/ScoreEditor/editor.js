@@ -14,18 +14,33 @@ const reference = new GuitarSourceReference(send, ({open,label,image,token,width
   if(!image){img.removeAttribute('href');displayedImageToken=undefined;}
   else if(displayedImageToken!==token){
     displayedImageToken=token;
-    figure.setAttribute('viewBox',`0 0 ${width||1} ${height||1}`);
+    figure.style.setProperty('--source-ratio',(width||1)/(height||1));
+    $('sourcePicture').setAttribute('viewBox',`0 0 ${width||1} ${height||1}`);
+    $('sourceRail').setAttribute('viewBox',`0 0 ${width||1} 7`);
     img.setAttribute('href','data:image/jpeg;base64,'+image);
   }
   mark.style.display=image&&line?'':'none';
+  $('sourceRowMark').hidden=!(image&&line);
   if(image&&line){
     figure.setAttribute('aria-label',`当前第 ${session.bar+1} 小节，红线标出原谱位置`);
-    mark.setAttribute('x1',line[0]*width);mark.setAttribute('y1',(tabTop+tabHeight*line[1])*height);
-    mark.setAttribute('x2',line[2]*width);mark.setAttribute('y2',(tabTop+tabHeight*line[3])*height);
+    mark.setAttribute('x1',line[0]*width);mark.setAttribute('x2',line[2]*width);
+    $('sourceRowMark').style.top=(tabTop+tabHeight*(line[1]+line[3])/2)*100+'%';
   }else figure.setAttribute('aria-label','当前识别区域的原谱');
 });
 window.guitarSourceReply=result=>reference.receive(result);
 function currentSource(){return existingGP?existingGP.sources?.[session.bar]:session.currentBar.source;}
+function pageSource(){
+  if(currentSource())return currentSource();
+  // Inserted bars have no crop. Open the nearest source for a whole-page review only.
+  const bars=session.draft.bars,sources=existingGP?.sources;
+  if(existingGP&&!existingGP.hasSources)return existingGP.pageSource;
+  for(let distance=1;distance<bars.length;distance++){
+    for(const i of [session.bar-distance,session.bar+distance]){
+      const source=existingGP?sources?.[i]:bars[i]?.source;
+      if(source)return source;
+    }
+  }
+}
 function perform(fn,keepDigits=false){
   if(busy)return;
   surface?.pause();
@@ -39,7 +54,16 @@ function perform(fn,keepDigits=false){
 }
 function button(text,action,parent){const el=document.createElement('button');el.textContent=text;el.onclick=()=>perform(action,parent.id==='keypad'&&/^\d$/.test(text));parent.append(el);return el;}
 function field(label,value,change,options){const row=document.createElement('label');row.append(document.createTextNode(label));const input=document.createElement(options?'select':'input');input.setAttribute('aria-label',label);if(options){for(const [name,val] of options){const o=document.createElement('option');o.value=val;o.textContent=name;input.append(o);}}else input.type=typeof value==='number'?'number':'text';input.value=value;input.onchange=()=>perform(()=>change(options||input.type==='number'?Number(input.value):input.value));row.append(input);$('panelBody').append(row);return input;}
-function panel(title){surface?.pause();$('panelTitle').textContent=title;$('panelBody').replaceChildren();$('panelBody').className='';$('panelError').textContent='';if(!$('panel').open)$('panel').showModal();$('panelBody').scrollTop=0;}
+// A docked iPad keyboard can shrink only the visual viewport in WKWebView.
+function fitPanelToViewport(){
+  const sheet=$('panel'),viewport=window.visualViewport;
+  if(!sheet.open||!viewport)return;
+  sheet.style.setProperty('--visible-top',viewport.offsetTop+'px');
+  sheet.style.setProperty('--visible-height',viewport.height+'px');
+}
+window.visualViewport?.addEventListener('resize',fitPanelToViewport);
+window.visualViewport?.addEventListener('scroll',fitPanelToViewport);
+function panel(title){surface?.pause();$('panelTitle').textContent=title;$('panelBody').replaceChildren();$('panelBody').className='';$('panelError').textContent='';if(!$('panel').open)$('panel').showModal();fitPanelToViewport();$('panelBody').scrollTop=0;}
 function heading(text){const h=document.createElement('h3');h.textContent=text;$('panelBody').append(h);}
 function text(value){const p=document.createElement('p');p.textContent=value;$('panelBody').append(p);}
 function select(beat,string,bar=session.bar){
@@ -76,7 +100,8 @@ function render(reveal=false){if(!session)return;session.clamp();const d=session
   const beatCount=Number((actual/960).toFixed(3));
   $('timing').textContent=expected===null?`自由拍 · ${beatCount} 拍`:
     `${bar.numerator??d.numerator}/${bar.denominator??d.denominator} · ${beatCount} / ${Number((expected/960).toFixed(3))} 拍${mismatch?' · 时值未齐':''}`;
-  $('source').disabled=!currentSource()&&!existingGP?.hasSources&&!reference.open;
+  $('sourcePage').disabled=!pageSource();
+  $('source').disabled=$('sourcePage').disabled&&!reference.open;
   reference.follow(currentSource());
   status('');
   refreshTools();
@@ -142,6 +167,7 @@ window.loadExistingGuitarGP=(encoded,techniques,referenceDraft=null)=>{
     if(referenceDraft && option.slot===0 && option.voice===0){
       existingGP.sources=GuitarSourceReference.matchGPBars(existingGP.draft,referenceDraft);
       existingGP.hasSources=existingGP.sources.some(Boolean);
+      existingGP.pageSource=referenceDraft.bars.find(bar=>bar.source)?.source;
     }
     $('panel').close();$('panelClose').textContent='完成';loadGuitarDraft(existingGP.draft,techniques);
     $('settings').disabled=true;$('bars').disabled=true;
@@ -182,10 +208,14 @@ $('prev').onclick=()=>perform(()=>{session.clearSelection();session.bar--;sessio
 function toggleReference(open){
   if(!session)return;
   reference.setOpen(open,currentSource());
-  $('source').disabled=!currentSource()&&!existingGP?.hasSources&&!open;
+  $('source').disabled=!pageSource()&&!open;
   if(open)requestAnimationFrame(()=>surface?.revealSelection());
 }
 $('source').onclick=()=>toggleReference(!reference.open);
+$('sourcePage').onclick=()=>{
+  const source=pageSource();
+  if(source){surface.pause();send('sourcePage',{source});}
+};
 $('preview').onclick=()=>{document.body.classList.toggle('reading');$('preview').textContent=document.body.classList.contains('reading')?'编辑':'阅读';surface.api.render();};
 $('play').onclick=()=>{if(playing)surface.pause();else{send('activateAudio');surface.play();}};$('stop').onclick=()=>surface.stop();
 $('loop').onclick=()=>{const enabled=$('loop').getAttribute('aria-pressed')!=='true';$('loop').setAttribute('aria-pressed',String(enabled));surface.loop(enabled);};
@@ -249,7 +279,7 @@ document.addEventListener('keydown',e=>{
   if(/^\d$/.test(e.key)){e.preventDefault();perform(()=>session.inputDigit(Number(e.key)),true);return;}
   const actions={ArrowLeft:()=>move(-1,0,e),ArrowRight:()=>move(1,0,e),ArrowUp:()=>move(0,-1,e),ArrowDown:()=>move(0,1,e),Delete:()=>perform(()=>session.erase()),Backspace:()=>perform(()=>session.erase()),'-':()=>$('shorter').click(),'+':()=>$('longer').click(),',':()=>$('dotKey').click(),'.':()=>$('dotKey').click(),'/':()=>perform(()=>session.split()),Insert:()=>perform(()=>{selecting=false;session.insertBeat(false,true);}),Escape:()=>setSelecting(false)};
   const effects={l:['note','isHammerPullOrigin'],t:['note','isTieDestination'],p:['note','isPalmMute'],s:['note','isStaccato'],a:['note','accentuated'],v:['note','vibrato']};
-  if(actions[e.key]){e.preventDefault();actions[e.key]();}else if(effects[e.key.toLowerCase()]){e.preventDefault();perform(()=>session.toggleEffect(...effects[e.key.toLowerCase()]));}else if(e.key.toLowerCase()==='x'){e.preventDefault();perform(()=>{if(!session.anchor&&!session.currentNote)session.setFret(0);session.toggleEffect('note','isDead');});}
+  if(actions[e.key]){e.preventDefault();actions[e.key]();}else if(effects[e.key.toLowerCase()]){e.preventDefault();perform(()=>session.toggleEffect(...effects[e.key.toLowerCase()]));}else if(e.key.toLowerCase()==='x'){e.preventDefault();perform(()=>session.toggleDeadNote());}
 });
 for(const [id,name] of [['stringUp','chevron-up'],['stringDown','chevron-down'],['beatLeft','chevron-left'],['beatRight','chevron-right']])$(id).replaceChildren(icon(name));
 new GuitarJoystick(document.querySelector('.navButtons'),(dx,dy)=>{

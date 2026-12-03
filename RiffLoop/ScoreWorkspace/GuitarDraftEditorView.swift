@@ -26,19 +26,25 @@ struct GuitarDraftEditorView: View {
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var externalOpen: ScoreExternalOpenCoordinator
     @State private var confirmDiscard = false
+    @State private var originalPage: ScoreReferenceReader.OriginalPage?
 
     var body: some View {
-        GuitarDraftWebEditor(document: document, close: { dismiss() }, closeDirty: { confirmDiscard = true })
+        GuitarDraftWebEditor(document: document, close: { dismiss() }, closeDirty: { confirmDiscard = true },
+                             showPage: { originalPage = $0 })
             .ignoresSafeArea(.container, edges: .bottom)
+            .allowsHitTesting(originalPage == nil)
+            .accessibilityHidden(originalPage != nil)
+            .overlay {
+                if let originalPage {
+                    ScoreOriginalPageView(source: originalPage) { self.originalPage = nil }
+                }
+            }
             .navigationBarBackButtonHidden(true)
             .toolbar(.hidden, for: .navigationBar)
             .interactiveDismissDisabled()
             .onAppear { externalOpen.beginRegionEditing() }
             .onDisappear { externalOpen.endRegionEditing() }
-            .confirmationDialog("尚有未保存的编辑，确定离开？", isPresented: $confirmDiscard) {
-                Button("放弃未保存的编辑", role: .destructive) { dismiss() }
-                Button("继续编辑", role: .cancel) { }
-            }
+            .scoreEditorExitAlert(isPresented: $confirmDiscard) { dismiss() }
     }
 }
 
@@ -46,8 +52,9 @@ private struct GuitarDraftWebEditor: UIViewRepresentable {
     let document: GuitarDraftDocument
     let close: () -> Void
     let closeDirty: () -> Void
+    let showPage: (ScoreReferenceReader.OriginalPage) -> Void
 
-    func makeCoordinator() -> Coordinator { Coordinator(document: document, close: close, closeDirty: closeDirty) }
+    func makeCoordinator() -> Coordinator { Coordinator(document: document, close: close, closeDirty: closeDirty, showPage: showPage) }
 
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
@@ -78,22 +85,26 @@ private struct GuitarDraftWebEditor: UIViewRepresentable {
         var saved: GuitarDraft
         let close: () -> Void
         let closeDirty: () -> Void
+        let showPage: (ScoreReferenceReader.OriginalPage) -> Void
         private var originalGP: Data?
         private var publishedHash: String?
         private var referenceGPHash: String?
         private var working = false
         private let sourceReader = ScoreReferenceReader()
         private var sourceTask: Task<Void, Never>?
+        private var pageTask: Task<Void, Never>?
         private let interruption = AudioInterruptionRecovery()
         private var observers = Set<AnyCancellable>()
 
-        init(document: GuitarDraftDocument, close: @escaping () -> Void, closeDirty: @escaping () -> Void) {
+        init(document: GuitarDraftDocument, close: @escaping () -> Void, closeDirty: @escaping () -> Void,
+             showPage: @escaping (ScoreReferenceReader.OriginalPage) -> Void) {
             self.document = document
             self.saved = document.draft
             self.publishedHash = document.publishedHash
             self.referenceGPHash = document.referenceGPHash
             self.close = close
             self.closeDirty = closeDirty
+            self.showPage = showPage
             super.init()
             interruption.onBegan = { [weak self] in self?.pause(); return nil }
             interruption.onDisconnect = { [weak self] in self?.pause() }
@@ -147,22 +158,31 @@ private struct GuitarDraftWebEditor: UIViewRepresentable {
                 return
             }
             if action == "cancelSource" { cancelSource(); return }
+            if action == "sourcePage" {
+                pageTask?.cancel()
+                pageTask = Task { [weak self] in
+                    guard let self else { return }
+                    do {
+                        let source = try checkedSource(body["source"])
+                        let page = try await sourceReader.originalPage(for: source)
+                        try Task.checkCancellation()
+                        web.endEditing(true)
+                        showPage(page)
+                    } catch {
+                        if !Task.isCancelled {
+                            web.callAsyncJavaScript("status(message)", arguments: ["message": "整页原谱无法显示：\(error.localizedDescription)"],
+                                                    in: nil, in: .page, completionHandler: nil)
+                        }
+                    }
+                }
+                return
+            }
             if action == "source", let token = body["token"] as? Int {
                 cancelSource()
                 sourceTask = Task { [weak self] in
                     guard let self else { return }
                     do {
-                        guard let value = body["source"] else { throw ScoreRegionsError.invalidPage }
-                        let data = try JSONSerialization.data(withJSONObject: value)
-                        var source = try JSONDecoder().decode(GuitarSource.self, from: data)
-                        guard source.isValid else { throw ScoreRegionsError.invalidPage }
-                        if document.gpURL != nil {
-                            guard referenceGPHash != nil, let known = document.draft.bars.compactMap(\.source).first(where: {
-                                $0.name == source.name && $0.digest == source.digest && $0.page == source.page &&
-                                $0.region == source.region && $0.referenceTop == source.referenceTop && $0.measureLine == source.measureLine
-                            }) else { throw ScoreRegionsError.sourceChanged }
-                            source = known
-                        }
+                        let source = try checkedSource(body["source"])
                         try await Task.sleep(for: .milliseconds(65))
                         let result = try await sourceReader.image(for: source)
                         try Task.checkCancellation()
@@ -214,7 +234,23 @@ private struct GuitarDraftWebEditor: UIViewRepresentable {
                 } catch { reply(["message": "操作未完成：\(error.localizedDescription)"]) }
             }
         }
-        func cancelSource() { sourceTask?.cancel(); sourceTask = nil }
+        private func checkedSource(_ value: Any?) throws -> GuitarSource {
+            guard let value else { throw ScoreRegionsError.invalidPage }
+            let data = try JSONSerialization.data(withJSONObject: value)
+            let source = try JSONDecoder().decode(GuitarSource.self, from: data)
+            guard source.isValid else { throw ScoreRegionsError.invalidPage }
+            guard document.gpURL == nil || referenceGPHash != nil,
+                  let known = document.draft.bars.lazy.compactMap(\.source).first(where: {
+                      $0.name == source.name && $0.digest == source.digest && $0.page == source.page &&
+                      $0.region == source.region && $0.referenceTop == source.referenceTop && $0.measureLine == source.measureLine
+                  }) else { throw ScoreRegionsError.sourceChanged }
+            return known
+        }
+
+        func cancelSource() {
+            sourceTask?.cancel(); sourceTask = nil
+            pageTask?.cancel(); pageTask = nil
+        }
 
         private func sendSource(_ values: [String: Any]) {
             guard let data = try? JSONSerialization.data(withJSONObject: values, options: .withoutEscapingSlashes) else { return }

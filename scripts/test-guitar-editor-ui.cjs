@@ -35,8 +35,11 @@ async function expectTimingLines(page,invalid){
 async function checkControls(page){
   const issues=await page.evaluate(()=>{
     const issues=[];
+    const dock=document.querySelector('.editDock').getBoundingClientRect();
     for(const tab of document.querySelectorAll('#toolTabs button[role=tab]')){
       tab.click();
+      const bounds=document.querySelector('.editDock').getBoundingClientRect();
+      if(bounds.top!==dock.top||bounds.height!==dock.height)issues.push(tab.textContent+' 切换后工具区移动');
       for(const b of document.querySelectorAll('button')){
         if(!b.getClientRects().length||b.matches('.scoreTarget'))continue;
         if(b.closest('#toolStrip,.sidebar'))b.scrollIntoView({block:'nearest',inline:'nearest'});
@@ -58,9 +61,13 @@ async function checkParameterSheet(page){
   const nav=page.getByRole('navigation',{name:'技巧参数分类'});
   await nav.waitFor({state:'visible'});
   await capture(page,`technique-settings-${page.viewportSize().width}.png`);
+  const sheet=page.locator('#panel'),close=page.locator('#panelClose');
+  const bounds=await sheet.boundingBox(),closeBounds=await close.boundingBox();
   const keys=new Set();
   for(const tab of await nav.getByRole('button').all()){
     await tab.tap();
+    assert.deepEqual(await sheet.boundingBox(),bounds,'Switching parameter categories keeps all four edges fixed');
+    assert.deepEqual(await close.boundingBox(),closeBounds,'Done stays in the same place');
     assert.equal(await tab.getAttribute('aria-pressed'),'true');
     const size=await tab.boundingBox();
     assert.ok(size.width>=44&&size.height>=44,'Parameter categories have finger-sized targets');
@@ -68,6 +75,18 @@ async function checkParameterSheet(page){
     assert.ok(await page.locator('#panelClose').evaluate(b=>{const r=b.getBoundingClientRect();return b.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));}),'Close stays reachable');
   }
   assert.deepEqual(keys,new Set(schema.map(s=>s.scope+':'+s.id)));
+  await nav.getByRole('button',{name:'效果',exact:true}).tap();
+  const last=page.locator('.parameterFields [data-technique]').last();
+  await last.scrollIntoViewIfNeeded();
+  assert.ok(await last.evaluate(el=>{const r=el.getBoundingClientRect();return el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));}),'Last parameter is reachable by scrolling the fields');
+  assert.deepEqual(await close.boundingBox(),closeBounds);
+  await close.tap();
+  await page.locator('#toolSearch').tap();
+  const searchBounds=await sheet.boundingBox();
+  for(const query of ['击弦','绝对没有这个技巧','']){
+    await page.locator('#techniqueQuery').fill(query);
+    assert.deepEqual(await sheet.boundingBox(),searchBounds,'Filtering search results cannot move the sheet');
+  }
   await page.locator('#panelClose').tap();
 }
 (async()=>{const server=http.createServer(async(req,res)=>{try{const name=path.resolve(root,'.'+decodeURIComponent(new URL(req.url,'http://localhost').pathname));if(!name.startsWith(root+path.sep))throw Error();const data=await fs.readFile(name);res.setHeader('Content-Type',name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':name.endsWith('.svg')?'image/svg+xml':name.endsWith('.html')?'text/html':'application/octet-stream');res.end(data);}catch{res.statusCode=404;res.end();}});await new Promise(r=>server.listen(0,'127.0.0.1',r));let browser;try{
@@ -78,7 +97,7 @@ const reviewPage=await browser.newPage({viewport:{width:1133,height:744},hasTouc
 await reviewPage.addInitScript(()=>{window.requests=[];window.webkit={messageHandlers:{guitarEditor:{postMessage:m=>requests.push(m)}}};});
 await reviewPage.goto(page.url());
 const frame=(id,n)=>({name:'review.pdf',digest:'a'.repeat(64),page:n,region:{id,x:.05,y:.1,width:.9,height:.2}});
-const reviewDraft={...fixture,editorPosition:{bar:0,beat:1,string:3},bars:[{...fixture.bars[0],review:['待核对节奏'],source:frame('one',0)},{...fixture.bars[0],source:frame('two',1)},fixture.bars[0]]};
+const reviewDraft={...fixture,editorPosition:{bar:0,beat:1,string:3},bars:[{...fixture.bars[0],review:['待核对节奏'],source:frame('one',0)},{...fixture.bars[0],source:frame('two',1)},fixture.bars[0],{...fixture.bars[0],source:frame('two',1)}]};
 await reviewPage.evaluate(({draft,schema})=>loadGuitarDraft(draft,schema),{draft:reviewDraft,schema});
 assert.deepEqual(await reviewPage.evaluate(()=>[session.bar,session.beat,session.string]),[0,1,3]);
 assert.equal(await reviewPage.locator('#status').textContent(),'','Review flags do not create a permanent instruction banner');
@@ -92,15 +111,33 @@ assert.ok(secondToken>firstToken);
 await reviewPage.evaluate(token=>guitarSourceReply({token,image:'stale',label:'wrong frame'}),firstToken);
 assert.equal(await reviewPage.locator('#sourceImage').isVisible(),false);
 await reviewPage.evaluate(token=>guitarSourceReply({token,image:'AA==',label:'第 2 页 · 识别框 2',
-  width:400,height:100,tabTop:.2,tabHeight:.8,legacyLines:[[.12,.8,.89,.84]]}),secondToken);
+  width:400,height:100,tabTop:.2,tabHeight:.8,legacyLines:[[.12,.2,.89,.24],[.12,.8,.89,.84]]}),secondToken);
 assert.equal(await reviewPage.locator('#sourceMeasure').getAttribute('x1'),'48');
 assert.equal(await reviewPage.locator('#sourceMeasure').getAttribute('x2'),'356');
-assert.equal(await reviewPage.locator('#sourceMeasure').isVisible(),true);
+assert.equal(await reviewPage.locator('#sourceMeasure').evaluate(line=>getComputedStyle(line).display!=='none'&&line.getBoundingClientRect().width>0),true);
 assert.equal(await reviewPage.locator('#sourceLabel').textContent(),'第 2 页 · 识别框 2');
 for(const [width,height] of [[1133,744],[744,1133]]){
   await reviewPage.setViewportSize({width,height});
   const bounds=await reviewPage.evaluate(()=>[document.querySelector('#reference').getBoundingClientRect().bottom,document.querySelector('#scoreViewport').getBoundingClientRect().top]);
   assert.ok(bounds[0]<=bounds[1]+1,'Reference must leave a separate editable viewport');
+  const marker=await reviewPage.evaluate(()=>{
+    const picture=document.querySelector('#sourceImage').getBoundingClientRect();
+    const line=document.querySelector('#sourceMeasure').getBoundingClientRect();
+    return {gap:line.top-1.5-picture.bottom,start:(line.left-picture.left)/picture.width,end:(line.right-picture.left)/picture.width};
+  });
+  assert.ok(marker.gap>=1,'The red stroke must sit entirely outside the original image: '+JSON.stringify(marker));
+  assert.ok(Math.abs(marker.start-.12)<.002 && Math.abs(marker.end-.89)<.002,'The external marker must keep the actual bar boundaries');
+  const rowPosition=()=>reviewPage.evaluate(()=>{
+    const image=$('sourceImage').getBoundingClientRect(),row=$('sourceRowMark').getBoundingClientRect();
+    return {leftGap:image.left-row.right,height:(row.top+row.height/2-image.top)/image.height,line:$('sourceMeasure').getAttribute('x1')};
+  });
+  const firstRow=await rowPosition();
+  await reviewPage.locator('#barChoice').selectOption('3');
+  const lowerRow=await rowPosition();
+  assert.ok(firstRow.leftGap>=1&&lowerRow.leftGap>=1,'The row marker stays outside the image');
+  assert.ok(lowerRow.height-firstRow.height>.45&&firstRow.line===lowerRow.line,'Bars with identical widths on two systems need distinct row markers');
+  assert.equal(await currentToken(),secondToken,'Moving between rows of the same crop does not reload the source');
+  await reviewPage.locator('#barChoice').selectOption('1');
   const layout=await reviewPage.evaluate(()=>({
     referenceTop:document.querySelector('#reference').getBoundingClientRect().top,
     toolbarBottom:document.querySelector('.documentTools').getBoundingClientRect().bottom,
@@ -112,6 +149,12 @@ for(const [width,height] of [[1133,744],[744,1133]]){
 }
 await reviewPage.locator('#next').click();
 assert.equal(await reviewPage.locator('#sourceLabel').textContent(),'此小节没有对应原图');
+assert.ok(await reviewPage.locator('#sourcePage').isEnabled());
+const untouched=await reviewPage.evaluate(()=>[session.bar,session.beat,session.string,session.revision,$('scoreViewport').scrollTop]);
+await reviewPage.locator('#sourcePage').tap();
+assert.equal(await reviewPage.evaluate(()=>requests.at(-1).action),'sourcePage');
+assert.equal(await reviewPage.evaluate(()=>requests.at(-1).source.page),1,'An unmatched bar may open the nearest original page for review without inventing a bar marker');
+assert.deepEqual(await reviewPage.evaluate(()=>[session.bar,session.beat,session.string,session.revision,$('scoreViewport').scrollTop]),untouched);
 await reviewPage.locator('#source').click();
 assert.equal(await reviewPage.locator('#reference').isVisible(),false);
 await reviewPage.evaluate(()=>{
@@ -152,6 +195,20 @@ assert.equal(await page.locator('#close').isVisible(),true,'Return remains avail
 await page.evaluate(({fixture,schema})=>loadGuitarDraft(fixture,schema),{fixture,schema});
 await page.waitForSelector('.scoreTarget');
 const target=(bar,beat,string)=>page.locator(`.scoreTarget[data-bar="${bar}"][data-beat="${beat}"][data-string="${string}"]`);
+await target(0,0,3).tap();
+await page.locator('#toolSearch').tap();
+await page.locator('#techniqueQuery').fill('闷音扫弦');
+await page.locator('#techniqueResults').getByRole('button',{name:'死音 X',exact:true}).tap();
+const mutedTarget=page.getByRole('button',{name:'第 1 小节 第 1 拍位 第 3 弦 死音 X',exact:true});
+await mutedTarget.waitFor();
+assert.equal(await mutedTarget.textContent(),'','Unknown-fret overlay must never cover the engraved X');
+assert.ok(await page.locator('#engraving svg text').evaluateAll(es=>es.some(e=>e.textContent.toLowerCase()==='x')));
+await activateTool(page.getByRole('button',{name:'死音 X',exact:true}),'tap');
+assert.equal(await page.evaluate(()=>session.currentBeat.notes.length),0,'Tapping the same X tool restores the empty string');
+await target(0,0,3).tap();await page.keyboard.press('x');
+assert.equal(await page.evaluate(()=>session.currentNote.effects.isDead),1,'External keyboard X uses the same note entry as touch');
+await page.locator('#undo').tap();
+assert.equal(await page.evaluate(()=>session.currentBeat.notes.length),0);
 await page.evaluate(()=>{window.firstBarOption=document.querySelector('#barChoice option');});
 await target(0,0,2).click();
 assert.ok(await page.evaluate(()=>firstBarOption===document.querySelector('#barChoice option')),'Moving the cursor keeps the bar menu intact');
@@ -377,9 +434,16 @@ await gpPage.evaluate(({fixture,schema})=>{
 },{fixture,schema});
 await gpPage.keyboard.press('Escape');
 await gpPage.waitForFunction(()=>messages.some(m=>m.action==='close'),{},{timeout:2000});
-await gpPage.evaluate(schema=>loadExistingGuitarGP(btoa(String.fromCharCode(...fixtureGP)),schema),schema);
+// A linked original remains available to review even if edits changed every GP bar.
+await gpPage.evaluate(({schema,draft})=>loadExistingGuitarGP(btoa(String.fromCharCode(...fixtureGP)),schema,draft),{schema,draft:reviewDraft});
 await gpPage.getByRole('button',{name:'Electric Guitar · 声部 1',exact:true}).tap();
 await gpPage.locator('.scoreTarget[data-bar="11"]').first().waitFor();
+await gpPage.locator('#source').tap();
+assert.equal(await gpPage.locator('#sourceLabel').textContent(),'此小节没有对应原图');
+await gpPage.locator('#sourcePage').tap();
+assert.equal(await gpPage.evaluate(()=>messages.at(-1).action),'sourcePage');
+assert.equal(await gpPage.evaluate(()=>messages.at(-1).source.region.id),'one');
+await gpPage.locator('#source').tap();
 await gpPage.locator('#techniques').tap();
 const gpScroll=await gpPage.locator('#scoreViewport').evaluate(el=>{el.scrollTop=400;return el.scrollTop;});
 assert.ok(gpScroll>50);

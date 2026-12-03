@@ -1,3 +1,4 @@
+import PDFKit
 import SwiftUI
 import WebKit
 import XCTest
@@ -106,7 +107,11 @@ final class GuitarDraftWebTests: XCTestCase {
         try await exerciseExistingFile(withLegacySource: true)
     }
 
-    private func exerciseExistingFile(withLegacySource: Bool) async throws {
+    func testWholePDFStartsOnReferencedPageCanTurnPagesAndReturnsToDirtyEditor() async throws {
+        try await exerciseExistingFile(withLegacySource: true, pdf: true)
+    }
+
+    private func exerciseExistingFile(withLegacySource: Bool, pdf: Bool = false) async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -119,17 +124,27 @@ final class GuitarDraftWebTests: XCTestCase {
         var importedImage: URL?
         defer { if let importedImage { try? FileManager.default.removeItem(at: importedImage) } }
         if withLegacySource {
-            let jpg = folder.appendingPathComponent(UUID().uuidString + ".jpg")
-            let image = UIGraphicsImageRenderer(size: CGSize(width: 160, height: 80)).image { ctx in
-                UIColor.white.setFill(); ctx.fill(CGRect(x: 0, y: 0, width: 160, height: 80))
+            let originalURL = folder.appendingPathComponent(UUID().uuidString + (pdf ? ".pdf" : ".jpg"))
+            let bounds = CGRect(x: 0, y: 0, width: 160, height: 80)
+            if pdf {
+                try UIGraphicsPDFRenderer(bounds: bounds).writePDF(to: originalURL) { ctx in
+                    for page in 1...3 {
+                        ctx.beginPage()
+                        ("Page \(page)" as NSString).draw(at: .zero, withAttributes: nil)
+                    }
+                }
+            } else {
+                let image = UIGraphicsImageRenderer(size: bounds.size).image { ctx in
+                    UIColor.white.setFill(); ctx.fill(bounds)
+                }
+                try XCTUnwrap(image.jpegData(compressionQuality: 0.9)).write(to: originalURL)
             }
-            try XCTUnwrap(image.jpegData(compressionQuality: 0.9)).write(to: jpg)
-            let sourceURL = try await ScoreWorkspaceStore().importCopy(from: jpg)
+            let sourceURL = try await ScoreWorkspaceStore().importCopy(from: originalURL)
             importedImage = sourceURL
             let digest = try await ScoreRegionsStore(source: sourceURL).materialDigest()
             var reference = model
-            reference.bars[0].source = .init(name: sourceURL.lastPathComponent, digest: digest, page: 0,
-                region: .init(x: 0, y: 0, width: 1, height: 1), measureLine: .init(x1: 0.1, y1: 0.8, x2: 0.9, y2: 0.8))
+            reference.bars[0].source = .init(name: sourceURL.lastPathComponent, digest: digest, page: pdf ? 1 : 0,
+                region: .init(x: 0.1, y: 0.1, width: 0.5, height: 0.5), measureLine: .init(x1: 0.1, y1: 0.8, x2: 0.9, y2: 0.8))
             let drafts = GuitarDraftStore(folder: folder.appendingPathComponent("drafts"))
             let id = try await drafts.create(reference)
             let files = GuitarPracticeFileStore(folder: folder, receipts: folder.appendingPathComponent("receipts"), drafts: drafts)
@@ -175,7 +190,9 @@ final class GuitarDraftWebTests: XCTestCase {
                             window.verifiedSourceImage = new Image();
                             window.verifiedSourceImage.src = url;
                         }
-                        return window.verifiedSourceImage.naturalWidth > 0 &&
+                        const mark = document.querySelector('#sourceMeasure').getBoundingClientRect();
+                        const image = document.querySelector('#sourceImage').getBoundingClientRect();
+                        return window.verifiedSourceImage.naturalWidth > 0 && mark.top >= image.bottom + 2 &&
                             document.querySelector('#sourceFigure').getBoundingClientRect().height > 0 &&
                             document.querySelector('#sourceMeasure').x2.baseVal.value >
                             document.querySelector('#sourceMeasure').x1.baseVal.value;
@@ -187,6 +204,56 @@ final class GuitarDraftWebTests: XCTestCase {
             XCTAssertTrue(displayed, "The real message handler must return the material JPEG")
             let unmatched = try await eval("document.querySelector('#next').click(); document.querySelector('#sourceLabel').textContent", web)
             XCTAssertEqual(unmatched as? String, "此小节没有对应原图")
+            let before = try await eval("""
+                document.getElementById('stringDown').click();
+                [...document.querySelectorAll('#keypad button')].find(b=>b.textContent==='8').click();
+                window.sourceReviewState=()=>JSON.stringify([session.dirty,session.bar,session.beat,session.string,session.revision,$('scoreViewport').scrollTop]);
+                window.sourceReviewState()
+                """, web)
+            XCTAssertTrue((before as? String)?.hasPrefix("[true,") == true)
+            _ = try await eval("document.getElementById('sourcePage').click(); true", web)
+            func originalPDF(in view: UIView) -> PDFView? {
+                if let pdfView = view as? PDFView { return pdfView }
+                return view.subviews.compactMap { originalPDF(in: $0) }.first
+            }
+            let pageDeadline = Date().addingTimeInterval(10)
+            var materialView: PDFView?
+            while Date() < pageDeadline {
+                if let found = originalPDF(in: host.view), found.currentPage != nil { materialView = found; break }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            let viewer = try XCTUnwrap(materialView)
+            let doc = try XCTUnwrap(viewer.document)
+            XCTAssertEqual(doc.pageCount, pdf ? 3 : 1)
+            XCTAssertEqual(doc.index(for: try XCTUnwrap(viewer.currentPage)), pdf ? 1 : 0)
+            if !pdf {
+                let cropWidth = try await eval("window.verifiedSourceImage.naturalWidth", web) as? Double
+                XCTAssertGreaterThan(try XCTUnwrap(viewer.currentPage).bounds(for: .cropBox).width, try XCTUnwrap(cropWidth) * 1.9)
+            }
+            let fit = viewer.scaleFactor
+            viewer.scaleFactor = fit * 1.5
+            XCTAssertGreaterThan(viewer.scaleFactor, fit, "The complete source can be enlarged for cross-checking")
+            var responder: UIResponder? = viewer
+            while responder != nil && !(responder is UIViewController) { responder = responder?.next }
+            let nav = try XCTUnwrap((responder as? UIViewController)?.navigationItem)
+            func press(_ button: UIBarButtonItem?) throws {
+                let item = try XCTUnwrap(button)
+                XCTAssertTrue(item.isEnabled)
+                XCTAssertTrue(UIApplication.shared.sendAction(try XCTUnwrap(item.action), to: item.target, from: item, for: nil))
+            }
+            if pdf {
+                try press(nav.rightBarButtonItems?.first { $0.accessibilityLabel == "下一页" })
+                XCTAssertEqual(doc.index(for: try XCTUnwrap(viewer.currentPage)), 2)
+                try press(nav.rightBarButtonItems?.first { $0.accessibilityLabel == "上一页" })
+                XCTAssertEqual(doc.index(for: try XCTUnwrap(viewer.currentPage)), 1)
+            }
+            try press(nav.leftBarButtonItem)
+            let closeDeadline = Date().addingTimeInterval(5)
+            while originalPDF(in: host.view) != nil && Date() < closeDeadline { try await Task.sleep(for: .milliseconds(50)) }
+            XCTAssertNil(originalPDF(in: host.view))
+            XCTAssertTrue(findWeb(host.view) === web)
+            let after = try await eval("window.sourceReviewState()", web)
+            XCTAssertEqual(after as? String, before as? String)
             return
         }
         _ = try await eval("document.querySelector('#tab-harmonic').click(); [...document.querySelectorAll('#toolStrip button')].find(b=>b.getAttribute('aria-label')==='自然泛音').click(); document.querySelector('#save').click(); true", web)

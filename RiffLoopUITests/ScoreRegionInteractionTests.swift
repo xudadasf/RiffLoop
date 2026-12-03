@@ -76,17 +76,10 @@ final class ScoreRegionInteractionTests: XCTestCase {
         XCTAssertTrue(back.exists && back.isHittable, "Recognition settings must have a visible return control")
         capture(app, name: "Region-next-recognition-settings")
         back.tap()
-        let discard = app.buttons["放弃修改"]
+        let discard = app.alerts.buttons["放弃更改"]
         XCTAssertTrue(discard.waitForExistence(timeout: 5))
-        // iPad confirmation popovers omit the cancel-role button. Dismissing
-        // their outside region is the native way to continue editing.
-        if app.buttons["继续编辑"].exists {
-            app.buttons["继续编辑"].tap()
-        } else {
-            let outside = app.otherElements["PopoverDismissRegion"]
-            XCTAssertTrue(outside.exists)
-            outside.coordinate(withNormalizedOffset: CGVector(dx: 0.98, dy: 0.98)).tap()
-        }
+        XCTAssertTrue(app.alerts.buttons["继续编辑"].isHittable)
+        app.alerts.buttons["继续编辑"].tap()
         XCTAssertTrue(discard.waitForNonExistence(timeout: 5))
         XCTAssertTrue(back.isHittable)
         back.tap()
@@ -148,7 +141,7 @@ final class ScoreRegionInteractionTests: XCTestCase {
         XCTAssertTrue(app.buttons["sequence.exclude.1"].exists)
         XCTAssertTrue(app.buttons["sequence.exclude.2"].exists, "Move must not trigger another row action")
         app.buttons["sequence.recognize"].tap()
-        let bars = app.webViews.buttons["小节 / 复制"]
+        let bars = app.webViews.buttons["小节"]
         XCTAssertTrue(bars.waitForExistence(timeout: 90), "Recognition must save pending order and open the real editor")
         bars.tap()
         let count = app.webViews.textFields["插入空白小节数"]
@@ -165,9 +158,22 @@ final class ScoreRegionInteractionTests: XCTestCase {
         XCTAssertTrue(play.waitForExistence(timeout: 5))
         let save = app.webViews.buttons["保存进度"]
         XCTAssertTrue(save.exists)
+        let editorBack = app.webViews.buttons["返回"]
+        editorBack.tap()
+        let dialog = app.alerts["退出编辑？"]
+        XCTAssertTrue(dialog.waitForExistence(timeout: 5))
+        XCTAssertTrue(dialog.buttons["放弃更改"].isHittable)
+        XCTAssertTrue(dialog.buttons["继续编辑"].isHittable)
+        capture(app, name: "Editor-unsaved-changes-mini")
+        dialog.buttons["继续编辑"].tap()
+        XCTAssertTrue(dialog.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.webViews.buttons["撤销"].isEnabled)
         save.tap()
         XCTAssertTrue(app.webViews.buttons["已保存"].waitForExistence(timeout: 30))
         capture(app, name: "Recognition-editor-local-blank-measures")
+        editorBack.tap()
+        XCTAssertTrue(app.buttons["sequence.recognize"].waitForExistence(timeout: 10))
+        XCTAssertFalse(dialog.exists)
     }
 
     func testDoubleTapResizesEachCornerAndPersistsAfterRelaunch() {

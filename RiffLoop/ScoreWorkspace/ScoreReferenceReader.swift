@@ -1,3 +1,4 @@
+import PDFKit
 import UIKit
 
 /// Keep at most one upright page while this editor is visible; switching frames never writes an image to disk.
@@ -19,7 +20,7 @@ actor ScoreReferenceReader {
         let legacyLines: [[Double]]
     }
 
-    func image(for source: GuitarSource) async throws -> Frame {
+    private func material(for source: GuitarSource) async throws -> (URL, ScoreRegionsStore) {
         guard source.isValid else { throw ScoreRegionsError.invalidPage }
         let files = try await ScoreWorkspaceStore().files()
         guard let url = files.first(where: { $0.lastPathComponent == source.name }) else { throw ScoreRegionsError.sourceChanged }
@@ -36,16 +37,45 @@ actor ScoreReferenceReader {
         }
         guard try await store.materialDigest() == source.digest else { throw ScoreRegionsError.sourceChanged }
         try Task.checkCancellation()
-        let image: CGImage
+        return (url, store)
+    }
+
+    private func pageImage(for source: GuitarSource, at url: URL) throws -> CGImage {
         if let page = cachedPage, page.name == source.name, page.digest == source.digest, page.index == source.page {
-            image = page.image
-        } else {
-            let preview = ScorePageRenderer.render(source: url, index: source.page, maximumPixelSize: 4096)
-            guard let rendered = preview.image?.cgImage else { throw ScoreRegionsError.unreadableSource }
-            try Task.checkCancellation()
-            cachedPage = (source.name, source.digest, source.page, rendered)
-            image = rendered
+            return page.image
         }
+        let preview = ScorePageRenderer.render(source: url, index: source.page, maximumPixelSize: 4096)
+        guard let rendered = preview.image?.cgImage else { throw ScoreRegionsError.unreadableSource }
+        try Task.checkCancellation()
+        cachedPage = (source.name, source.digest, source.page, rendered)
+        return rendered
+    }
+
+    // The reader transfers this new document to the main actor without retaining it.
+    struct OriginalPage: @unchecked Sendable {
+        let document: PDFDocument
+        let index: Int
+    }
+
+    func originalPage(for source: GuitarSource) async throws -> OriginalPage {
+        let (url, _) = try await material(for: source)
+        let document: PDFDocument
+        if url.pathExtension.lowercased() == "pdf" {
+            guard let pdf = PDFDocument(url: url), pdf.page(at: source.page) != nil else { throw ScoreRegionsError.invalidPage }
+            document = pdf
+        } else {
+            let image = try pageImage(for: source, at: url)
+            guard let page = PDFPage(image: UIImage(cgImage: image)) else { throw ScoreRegionsError.unreadableSource }
+            document = PDFDocument()
+            document.insert(page, at: 0)
+        }
+        try Task.checkCancellation()
+        return OriginalPage(document: document, index: source.page)
+    }
+
+    func image(for source: GuitarSource) async throws -> Frame {
+        let (url, store) = try await material(for: source)
+        let image = try pageImage(for: source, at: url)
         let reference = ScoreReferenceCrop.includingStaff(source, in: image)
         let rect = ScoreReferenceCrop.rect(for: reference, in: image)
         guard let cropped = image.cropping(to: rect.integral) else { throw ScoreRegionsError.invalidPage }
