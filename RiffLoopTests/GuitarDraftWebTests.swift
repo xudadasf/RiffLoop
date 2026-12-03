@@ -254,6 +254,20 @@ final class GuitarDraftWebTests: XCTestCase {
             XCTAssertTrue(findWeb(host.view) === web)
             let after = try await eval("window.sourceReviewState()", web)
             XCTAssertEqual(after as? String, before as? String)
+            if !pdf, let importedImage {
+                try FileManager.default.removeItem(at: importedImage)
+                _ = try await eval("document.getElementById('sourcePage').click(); true", web)
+                let errorDeadline = Date().addingTimeInterval(5)
+                var showsError = false
+                while Date() < errorDeadline && !showsError {
+                    showsError = (try await eval("$('status').textContent.startsWith('整页原谱无法显示')", web)) as? Bool == true
+                    if !showsError { try await Task.sleep(for: .milliseconds(50)) }
+                }
+                XCTAssertTrue(showsError)
+                XCTAssertNil(originalPDF(in: host.view))
+                let stillEditing = try await eval("!document.body.inert && window.sourceReviewState()", web)
+                XCTAssertEqual(stillEditing as? String, before as? String)
+            }
             return
         }
         _ = try await eval("document.querySelector('#tab-harmonic').click(); [...document.querySelectorAll('#toolStrip button')].find(b=>b.getAttribute('aria-label')==='自然泛音').click(); document.querySelector('#save').click(); true", web)

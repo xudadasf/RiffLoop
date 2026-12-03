@@ -169,9 +169,9 @@ private struct GuitarDraftWebEditor: UIViewRepresentable {
                         web.endEditing(true)
                         showPage(page)
                     } catch {
-                        if !Task.isCancelled {
-                            web.callAsyncJavaScript("status(message)", arguments: ["message": "整页原谱无法显示：\(error.localizedDescription)"],
-                                                    in: nil, in: .page, completionHandler: nil)
+                        if !Task.isCancelled,
+                           let message = try? JSONEncoder().encode("整页原谱无法显示：\(error.localizedDescription)") {
+                            web.evaluateJavaScript("status(\(String(decoding: message, as: UTF8.self)))", completionHandler: nil)
                         }
                     }
                 }
