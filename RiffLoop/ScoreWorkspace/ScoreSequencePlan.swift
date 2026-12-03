@@ -1,7 +1,7 @@
 import Foundation
 
 /// A task explicitly selects its materials; names are unique within the workspace.
-struct ScoreSequenceMaterial: Codable, Hashable {
+struct ScoreSequenceMaterial: Codable, Hashable, Sendable {
     let name: String
     let sourceDigest: String
 

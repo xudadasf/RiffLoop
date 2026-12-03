@@ -134,9 +134,9 @@ class Session {
     this.change(()=>targets.forEach(t=>{t.effects[id]=value;}));
   }
   toggleEffect(scope,id,value=1,defaultValue=0){const targets=this.effectTargets(scope,id,value);if(this.anchor&&!targets.length)throw Error('请选择连续的同弦音符，延音还需要同品。');if(!targets.length)throw Error('先在当前弦输入品位，或选中已有音符。');const next=targets.every(t=>(t.effects[id]??defaultValue)===value)?defaultValue:value;this.change(()=>targets.forEach(t=>{t.effects[id]=next;}));}
-  removeEffect(scope,id){
+  removeEffect(scope,id,{includeBoundary=false}={}){
     let targets=this.targets(scope);
-    if(this.anchor&&['isTieDestination','isHammerPullOrigin','isLegatoOrigin','slideOutType'].includes(id)){
+    if(!includeBoundary&&this.anchor&&['isTieDestination','isHammerPullOrigin','isLegatoOrigin','slideOutType'].includes(id)){
       const internal=new Set(this.effectTargets(scope,id,1));
       targets=targets.filter(t=>internal.has(t)||id==='slideOutType'&&![1,2].includes(t.effects[id]));
     }

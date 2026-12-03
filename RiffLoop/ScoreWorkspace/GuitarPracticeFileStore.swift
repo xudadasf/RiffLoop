@@ -8,6 +8,7 @@ actor GuitarPracticeFileStore {
     struct Receipt: Codable, Sendable {
         var current: String?
         var pending: String?
+        var draftRevision: UUID? = nil
         func write(to url: URL) throws { try JSONEncoder().encode(self).write(to: url, options: .atomic) }
     }
     private let folder: URL
@@ -41,14 +42,16 @@ actor GuitarPracticeFileStore {
               let receipt = try? JSONDecoder().decode(Receipt.self, from: bytes) else { return nil }
         let hash = digest(data)
         guard hash == receipt.current || hash == receipt.pending,
-              let draft = try? await drafts.load(id) else { return nil }
+              (receipt.pending == nil || receipt.pending == hash),
+              let revision = receipt.draftRevision,
+              let draft = try? await drafts.load(id), draft.editRevision == revision else { return nil }
         return GuitarDraftDocument(id: id, draft: draft, publishedHash: hash)
     }
     struct Publication: Sendable {
         let url: URL
         let hash: String
     }
-    func publish(_ data: Data, id: UUID, replacing expectedHash: String? = nil) throws -> Publication {
+    func publish(_ data: Data, id: UUID, replacing expectedHash: String? = nil, draftRevision: UUID? = nil) throws -> Publication {
         Self.lock.lock()
         defer { Self.lock.unlock() }
         guard data.count <= 8 * 1024 * 1024, data.starts(with: [0x50,0x4b,0x03,0x04]) else { throw ScoreDraftGPFileStoreError.invalidData }
@@ -56,12 +59,12 @@ actor GuitarPracticeFileStore {
         if expectedHash != nil || fm.fileExists(atPath: target.path) {
             return try GuitarExistingFile.coordinatingReplacement(at: target) { coordinatedURL in
                 guard coordinatedURL.lastPathComponent == target.lastPathComponent else { throw GuitarDraftStoreError.conflict }
-                return try write(data, id: id, to: coordinatedURL, replacing: expectedHash)
+                return try write(data, id: id, to: coordinatedURL, replacing: expectedHash, draftRevision: draftRevision)
             }
         }
-        return try write(data, id: id, to: target, replacing: nil)
+        return try write(data, id: id, to: target, replacing: nil, draftRevision: draftRevision)
     }
-    private func write(_ data: Data, id: UUID, to target: URL, replacing expectedHash: String?) throws -> Publication {
+    private func write(_ data: Data, id: UUID, to target: URL, replacing expectedHash: String?, draftRevision: UUID?) throws -> Publication {
         let fm = FileManager.default
         let receiptURL = receipts.appendingPathComponent(id.uuidString + ".json")
         var receipt: Receipt?
@@ -78,11 +81,11 @@ actor GuitarPracticeFileStore {
         try fm.createDirectory(at: folder, withIntermediateDirectories: true)
         try fm.createDirectory(at: receipts, withIntermediateDirectories: true)
         let newHash = digest(data)
-        try writeReceipt(Receipt(current: ownedHash, pending: newHash), receiptURL)
+        try writeReceipt(Receipt(current: ownedHash, pending: newHash, draftRevision: draftRevision), receiptURL)
         try data.write(to: target, options: .atomic)
         // At this point the GP contains newHash and its pending receipt is durable.
         // Failure to retire the old hash must not return a stale revision to the editor.
-        try? writeReceipt(Receipt(current: newHash, pending: nil), receiptURL)
+        try? writeReceipt(Receipt(current: newHash, pending: nil, draftRevision: draftRevision), receiptURL)
         return Publication(url: target, hash: newHash)
     }
 }
@@ -91,22 +94,36 @@ actor GuitarPracticeFileStore {
 final class GuitarResultSaver {
     static let shared = GuitarResultSaver()
     private var saving = Set<UUID>()
-    private let store = GuitarDraftStore()
-    private lazy var practice = GuitarPracticeFileStore(folder: RiffLoopDocumentStore().folderURL(for: .guitarPro))
+    private let store: GuitarDraftStore
+    private let practice: GuitarPracticeFileStore
 
-    /// Keep an incomplete editable result, and never claim the practice file
-    /// was updated when its round-trip validation did not pass.
-    func save(_ draft: GuitarDraft, id: UUID, replacing expected: GuitarDraft, publishedHash: String?) async throws -> (message: String, publishedHash: String?) {
+    init(store: GuitarDraftStore = GuitarDraftStore(), practice: GuitarPracticeFileStore? = nil) {
+        self.store = store
+        self.practice = practice ?? GuitarPracticeFileStore(folder: RiffLoopDocumentStore().folderURL(for: .guitarPro))
+    }
+
+    func save(_ input: GuitarDraft, id: UUID, replacing expected: GuitarDraft,
+              exportGP: Bool, publishedHash: String?) async throws -> (draft: GuitarDraft, hash: String?, exportError: String?) {
         guard saving.insert(id).inserted else { throw ScoreDraftExportError.busy }
         defer { saving.remove(id) }
+        var draft = input
+        draft.sourceMaterials = expected.sourceMaterials
+        draft.editRevision = expected.editRevision
+        draft.editorPosition = expected.editorPosition
+        if draft != expected || (exportGP && expected.editRevision == nil) {
+            draft.sourceMaterials = expected.materials
+            draft.editRevision = UUID()
+        }
+        draft.editorPosition = input.editorPosition
         try await store.update(draft, id: id, replacing: expected)
+        guard exportGP else { return (draft, nil, nil) }
         do {
             let data = try await ScoreDraftExporter.export(draft)
-            let result = try await practice.publish(data, id: id, replacing: publishedHash)
+            let result = try await practice.publish(data, id: id, replacing: publishedHash, draftRevision: draft.editRevision)
             DocumentDisplayNameStore().setDisplayName(draft.title, for: .guitarPro, fileName: result.url.lastPathComponent)
-            return ("已保存。同一份曲谱已更新，可继续编辑或到练习列表播放。", result.hash)
+            return (draft, result.hash, nil)
         } catch {
-            return ("编辑内容已保存；练习谱尚未更新：\(error.localizedDescription) 请继续核对后再保存，不会新增副本。", nil)
+            return (draft, nil, "进度已保存，未导出 GP：" + error.localizedDescription)
         }
     }
 }

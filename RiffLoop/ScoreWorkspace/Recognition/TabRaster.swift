@@ -15,6 +15,20 @@ struct TabRaster {
     let width: Int
     let height: Int
     let pixels: [UInt8]
+    private var originalTransform = CGAffineTransform.identity
+    private var originalSize: CGSize { originalDimensions ?? CGSize(width: width, height: height) }
+    private var originalDimensions: CGSize?
+
+    func measureLine(system: TabSystem, left: Int, right: Int) -> GuitarMeasureLine? {
+        let y = Double(system.rows[5]) + max(2, system.gap * 0.55)
+        func point(_ x: Int) -> CGPoint {
+            let p = CGPoint(x: Double(x), y: y).applying(originalTransform)
+            return CGPoint(x: min(1, max(0, p.x / originalSize.width)), y: min(1, max(0, p.y / originalSize.height)))
+        }
+        let a = point(left), b = point(right)
+        let line = GuitarMeasureLine(x1: a.x, y1: a.y, x2: b.x, y2: b.y)
+        return line.isValid ? line : nil
+    }
 
     init(width: Int, height: Int, pixels: [UInt8]) throws {
         guard width > 0, height > 0, width <= 4096, height <= 4096, pixels.count == width * height else { throw TabRecognitionError.invalidImage }
@@ -102,7 +116,12 @@ struct TabRaster {
                 out[y*w+x] = UInt8((top*(1-fy)+bottom*fy).rounded())
             }
         } }
-        return try TabRaster(width: w, height: h, pixels: out)
+        var result = try TabRaster(width: w, height: h, pixels: out)
+        result.originalDimensions = CGSize(width: width, height: height)
+        result.originalTransform = CGAffineTransform(a: c/scale, b: s/scale, c: -s/scale, d: c/scale,
+            tx: Double(width)/2 - (c*Double(w)-s*Double(h))/(2*scale),
+            ty: Double(height)/2 - (s*Double(w)+c*Double(h))/(2*scale))
+        return result
     }
 
     static func groups(_ indices: [Int]) -> [[Int]] {

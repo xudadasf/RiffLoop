@@ -13,29 +13,62 @@ function effectPresent(spec,target){
   if(id==='harmonicValue'&&!e.harmonicType||id==='trillSpeed'&&(e.trillValue??-1)<0||id==='brushDuration'&&!e.brushType)return false;
   return e[id]!==undefined&&e[id]!== (spec.default??0);
 }
-function techniqueField(spec){
+function techniqueField(spec,parent,fromApplied){
   const targets=session.targets(spec.scope);if(!targets.length)return;
   let choices=spec.kind==='toggle'?[['关闭',0],['开启',1]]:spec.choices;
-  const input=field(spec.label,spec.id==='harmonicValue'?core.harmonicNode(targets[0]):(targets[0].effects[spec.id]??spec.default??0),v=>{
+  const values=targets.map(target=>spec.id==='harmonicValue'?core.harmonicNode(target):(target.effects[spec.id]??spec.default??0));
+  const input=field(spec.label,values[0],v=>{
     if(spec.id==='harmonicValue')session.setEffect(spec.scope,spec.id,v);
-    else if(v===(spec.default??0))session.removeEffect(spec.scope,spec.id);
+    else if(v===(spec.default??0))session.removeEffect(spec.scope,spec.id,{includeBoundary:fromApplied});
     else session.setEffect(spec.scope,spec.id,v);
   },choices);
+  parent.append(input.parentElement);
+  if(values.some(v=>v!==values[0])){
+    if(choices){const mixed=new Option('多种设置','');mixed.disabled=true;input.prepend(mixed);}
+    else input.placeholder='多种设置';
+    input.value='';
+  }
   if(spec.kind==='number'){input.min=spec.min;input.max=spec.max;input.step=spec.step||1;}
   input.dataset.technique=`${spec.scope}:${spec.id}`;
-  if(spec.id==='harmonicValue')text('先选择泛音类型，再调整泛音音高。');
 }
-function openAdvanced(ids){
-  panel('技巧参数');text(session.noteRange?'音符技巧只改高亮音；时值、力度等拍位属性由同拍音符共用。':session.anchor?'设置作用于已选拍位的所有弦。':'音符技巧作用于当前弦；拍位技巧作用于整个拍位。');
-  const keys=ids||techniqueGroups[activeTool]||[];
-  for(const scope of ['note','beat']){
-    const specs=schema.filter(s=>s.scope===scope&&keys.some(k=>k===s.id||k===`${scope}:${s.id}`));
-    if(!specs.length||!session.targets(scope).length)continue;
-    heading(scope==='note'?'当前音符':'整个拍位');for(const spec of specs)techniqueField(spec);
+function selectionSummary(){
+  if(session.anchor)return session.noteRange?noteRangeLabel():session.anchor.wholeBars?barRangeLabel():`已选 ${session.selectedBeats.length} 个拍位`;
+  return `第 ${session.bar+1} 小节 · 第 ${session.beat+1} 拍位 · 第 ${session.string} 弦`;
+}
+function openAdvanced(ids,fromApplied=false){
+  panel(ids?'技巧参数':'更多设置');
+  const body=$('panelBody');body.className=ids?'parameterPanel':'parameterPanel withCategories';
+  const location=document.createElement('p');location.className='parameterSelection';location.textContent=selectionSummary();body.append(location);
+  const fields=document.createElement('div');fields.className='parameterFields';
+  const nav=document.createElement('nav');
+  function show(keys){
+    fields.replaceChildren();
+    for(const scope of ['note','beat']){
+      const specs=schema.filter(s=>s.scope===scope&&keys.some(k=>k===s.id||k===`${scope}:${s.id}`));
+      if(!specs.length)continue;
+      const group=document.createElement('section'),h=document.createElement('h3');
+      h.textContent=scope==='note'?'音符':'拍位';group.append(h);fields.append(group);
+      if(session.targets(scope).length)for(const spec of specs)techniqueField(spec,group,fromApplied);
+      else {const hint=document.createElement('p');hint.textContent='当前弦没有音符';group.append(hint);}
+    }
+    fields.scrollTop=0;
   }
+  if(!ids){
+    nav.className='parameterCategories';nav.setAttribute('aria-label','技巧参数分类');
+    for(const [id,label] of categories.filter(([id])=>techniqueGroups[id])){
+      const b=document.createElement('button');b.textContent=label;b.setAttribute('aria-pressed',String(id===activeTool));
+      b.onclick=()=>{
+        for(const sibling of nav.children)sibling.setAttribute('aria-pressed',String(sibling===b));
+        $('panelError').textContent='';show(techniqueGroups[id]);
+      };
+      nav.append(b);
+    }
+    body.append(nav);
+  }
+  body.append(fields);show(ids||techniqueGroups[activeTool]);
 }
 function appliedTechniques(){
-  panel('已用技巧');text(session.anchor?'显示所选范围内已用的技巧；修改或取消作用于整段。':'显示当前弦的音符技巧，以及当前拍位的技巧。');
+  panel('已用技巧');$('panelBody').className='appliedPanel';text(selectionSummary());
   let count=0;
   function row(key,label,value,edit,remove){
     count++;const wrap=document.createElement('div');wrap.className='appliedTechnique';wrap.dataset.applied=key;
@@ -46,12 +79,12 @@ function appliedTechniques(){
     const targets=session.targets(spec.scope),active=targets.filter(t=>effectPresent(spec,t));if(!active.length)continue;
     const values=[...new Set(active.map(t=>t.effects[spec.id]))];
     const label=values.length>1?'多种设置':spec.choices?.find(c=>c[1]===values[0])?.[0]??(spec.kind==='toggle'?'已开启':String(values[0]));
-    row(`${spec.scope}:${spec.id}`,spec.label,label,()=>openAdvanced([`${spec.scope}:${spec.id}`]),()=>session.removeEffect(spec.scope,spec.id));
+    row(`${spec.scope}:${spec.id}`,spec.label,label,()=>openAdvanced([`${spec.scope}:${spec.id}`],true),()=>session.removeEffect(spec.scope,spec.id,{includeBoundary:true}));
   }
   for(const [scope,key,label] of [['note','bend','推弦曲线'],['beat','whammy','摇把曲线']])if(session.targets(scope).some(t=>t[key].length))row(`${scope}:${key}`,label,'已设置',()=>{panel(label);curves(scope);},()=>session.setCurve(scope,[]));
   if(session.selectedBeats.some(b=>b.tremolo))row('beat:tremolo','震音拨弦','已设置',()=>{panel('震音拨弦');field('速度',session.currentBeat.tremolo,v=>session.change(()=>session.selectedBeats.forEach(b=>b.tremolo=v)),[['关闭',0],['八分',8],['十六分',16],['三十二分',32],['六十四分',64]]);},()=>session.change(()=>session.selectedBeats.forEach(b=>b.tremolo=0)));
-  if(!count)text('这里还没有设置技巧。选中音符后，可在底部分类中添加。');
-  else {text('清除演奏技巧保留音高、时值和倚音结构；需要把倚音改回普通音符时，请单独修改“装饰音”。');button('清除演奏技巧',()=>{session.clearTechniques();appliedTechniques();},$('panelBody'));}
+  if(!count)text('当前选区没有已用技巧。');
+  else button('清除演奏技巧',()=>{session.clearTechniques();appliedTechniques();},$('panelBody'));
 }
 function curves(scope){
   const isNote=scope==='note',key=isNote?'bend':'whammy';

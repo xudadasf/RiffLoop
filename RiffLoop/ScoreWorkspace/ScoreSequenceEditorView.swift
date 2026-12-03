@@ -9,6 +9,8 @@ struct ScoreSequenceEditorView: View {
     @State private var recognitionProgress = ""
     @State private var recognitionTask: Task<Void, Never>?
     @State private var generated: GuitarDraftDocument?
+    @State private var previousProgress: GuitarDraftDocument?
+    @State private var replacingProgress = false
     private enum Input { case tempo, numerator, denominator, tuning, gap }
     @FocusState private var editingInput: Input?
     private let pageNumbers: [ScoreSequenceRegionReference: Int]
@@ -135,13 +137,22 @@ struct ScoreSequenceEditorView: View {
             if recognizing {
                 VStack(spacing: 12) {
                     ProgressView(recognitionProgress)
-                    Button("停止识别并保留草稿") { recognitionTask?.cancel() }.buttonStyle(.bordered)
+                    Button(replacingProgress ? "停止并保留原进度" : "停止识别并保留草稿") { recognitionTask?.cancel() }.buttonStyle(.bordered)
                 }.padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12)).disabled(false)
             } else if model.isSaving {
                 ProgressView("正在保存…").padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
             }
         }
         .fullScreenCover(item: $generated) { GuitarDraftEditorView(document: $0) }
+        .confirmationDialog("此设置已有编辑进度", isPresented: Binding(
+            get: { previousProgress != nil }, set: { if !$0 { previousProgress = nil } }
+        ), titleVisibility: .visible, presenting: previousProgress) { previous in
+            Button("继续编辑") { generated = previous }
+            Button("重新识别并替换进度", role: .destructive) { startRecognition(replacing: previous) }
+            Button("取消", role: .cancel) { }
+        } message: { _ in
+            Text("重新识别会替换这份草稿的手动修改。已导出的 GP 文件会保留。")
+        }
         .interactiveDismissDisabled(recognizing || model.hasUnsavedChanges)
         .onChange(of: recognizing) { _, active in
             if active { externalOpen.beginRegionEditing() }
@@ -158,10 +169,11 @@ struct ScoreSequenceEditorView: View {
         return pageNumbers[entry.reference].map { prefix + " · 素材框 \($0)" } ?? prefix
     }
 
-    private func startRecognition() {
+    private func startRecognition(replacing previous: GuitarDraftDocument? = nil) {
         guard !recognizing, !model.isSaving else { return }
         editingInput = nil
         recognizing = true
+        replacingProgress = previous != nil
         recognitionProgress = "正在保存设置…"
         recognitionTask = Task {
             defer { recognizing = false; recognitionTask = nil }
@@ -172,14 +184,22 @@ struct ScoreSequenceEditorView: View {
                 let regions = try await TabRecognitionPipeline.regions(plan: plan, materialURLs: materialURLs)
                 let store = GuitarDraftStore()
                 let id = try GuitarRecognitionIdentity.id(regions: regions, settings: plan.effectiveSettings)
-                if try await store.listIDs().contains(id) {
-                    generated = .init(id: id, draft: try await store.load(id))
+                if let previous, previous.id != id { throw GuitarDraftStoreError.conflict }
+                if previous == nil, try await store.listIDs().contains(id) {
+                    previousProgress = .init(id: id, draft: try await store.load(id))
                     return
                 }
-                let draft = try await TabRecognitionPipeline.shared.recognize(regions: regions, settings: plan.effectiveSettings) { current, total in
+                var draft = try await TabRecognitionPipeline.shared.recognize(regions: regions, settings: plan.effectiveSettings) { current, total in
                     await MainActor.run { recognitionProgress = "正在识别第 \(current) / \(total) 个区域…" }
                 }
-                try await store.create(draft, id: id)
+                draft.sourceMaterials = draft.materials
+                if let previous {
+                    guard !Task.isCancelled else { model.message = "已停止，原进度已保留。"; return }
+                    draft.editRevision = UUID()
+                    try await store.update(draft, id: id, replacing: previous.draft)
+                } else {
+                    try await store.create(draft, id: id)
+                }
                 generated = .init(id: id, draft: draft)
             } catch { model.message = "识别未完成：\(error.localizedDescription)" }
         }

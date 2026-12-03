@@ -32,15 +32,25 @@ struct GuitarBeat: Codable, Equatable, Sendable {
     }
 }
 
+/// Endpoints below the six TAB strings, normalized to the original recognition box.
+struct GuitarMeasureLine: Codable, Equatable, Sendable {
+    let x1, y1, x2, y2: Double
+
+    var isValid: Bool { x2 > x1 && [x1, y1, x2, y2].allSatisfy { (0...1).contains($0) } }
+}
+
 struct GuitarSource: Codable, Equatable, Sendable {
     var name: String
     var digest: String
     var page: Int
     var region: ScoreRegion
     var referenceTop: Double? = nil
+    var measureLine: GuitarMeasureLine? = nil
+    var legacyBarIndex: Int? = nil
+    var legacyBarCount: Int? = nil
 
     var isValid: Bool {
-        region.isValid && page >= 0 && name.count <= 512 && digest.count == 64 &&
+        region.isValid && page >= 0 && name.count <= 512 && digest.count == 64 && (measureLine?.isValid ?? true) &&
             (referenceTop.map { $0.isFinite && (0...region.y).contains($0) } ?? true)
     }
 }
@@ -58,6 +68,12 @@ struct GuitarBar: Codable, Equatable, Sendable {
     var source: GuitarSource?
 }
 
+struct GuitarEditorPosition: Codable, Equatable, Sendable {
+    let bar: Int
+    let beat: Int
+    let string: Int
+}
+
 /// A separate, versioned editable document. No mutation of original images or GP files.
 struct GuitarDraft: Codable, Equatable, Sendable {
     var version: Int = 3
@@ -70,6 +86,17 @@ struct GuitarDraft: Codable, Equatable, Sendable {
     var program: Int = 27
     var bars: [GuitarBar] = [GuitarBar()]
 
+    // These fields belong to the saved progress, including older drafts with no revision.
+    var editRevision: UUID? = nil
+    var editorPosition: GuitarEditorPosition? = nil
+    var sourceMaterials: [ScoreSequenceMaterial]? = nil
+
+    var materials: [ScoreSequenceMaterial] {
+        sourceMaterials ?? Array(Set(bars.compactMap { bar in
+            bar.source.map { ScoreSequenceMaterial(name: $0.name, sourceDigest: $0.digest) }
+        })).sorted { ($0.name, $0.sourceDigest) < ($1.name, $1.sourceDigest) }
+    }
+
     func expectedTicks(_ bar: GuitarBar) -> Double {
         Double(bar.numerator ?? numerator) * 3840 / Double(bar.denominator ?? denominator)
     }
@@ -79,7 +106,8 @@ struct GuitarDraft: Codable, Equatable, Sendable {
     var isValidForStorage: Bool {
         let durations = [1, 2, 4, 8, 16, 32, 64]
         let denominators = [1, 2, 4, 8, 16, 32]
-        guard version == 3, title.count <= 512, (1...999).contains(tempo), (1...32).contains(numerator),
+        guard sourceMaterials.map({ $0.count <= 512 && $0.allSatisfy(\.isValid) }) ?? true,
+              version == 3, title.count <= 512, (1...999).contains(tempo), (1...32).contains(numerator),
               denominators.contains(denominator), tuning.count == 6, tuning.allSatisfy({ (0...127).contains($0) }),
               (0...24).contains(capo), (0...127).contains(program), (1...512).contains(bars.count),
               bars.reduce(0, { $0 + $1.beats.count }) <= 32768 else { return false }

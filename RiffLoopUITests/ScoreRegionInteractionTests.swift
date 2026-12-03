@@ -163,7 +163,7 @@ final class ScoreRegionInteractionTests: XCTestCase {
         XCTAssertTrue(pause.waitForExistence(timeout: 10))
         pause.tap()
         XCTAssertTrue(play.waitForExistence(timeout: 5))
-        let save = app.webViews.buttons["保存"]
+        let save = app.webViews.buttons["保存进度"]
         XCTAssertTrue(save.exists)
         save.tap()
         XCTAssertTrue(app.webViews.buttons["已保存"].waitForExistence(timeout: 30))

@@ -167,6 +167,10 @@ const GuitarGP=(()=>{
     check(session,d);
     const {file,option,draft:base}=session,{slot,voice}=option;
     if(same(base,d))return file.bytes;
+    for(const [i,bar] of d.bars.entries()){
+      if(bar.beats.some(b=>b.notes.some(n=>n.fret==null&&!n.effects.isDead)))
+        throw Error('第 '+(i+1)+' 小节仍有品位待填写，不能保存到 GP。');
+    }
     GuitarDraftCore.validateLinks(d.bars.flatMap(b=>b.beats));
     const src=xmlTables(file.xml),old=canonical(base,file.schema,option.staff),fresh=canonical(d,file.schema,option.staff);
     const rhythmCache=new Map(),changed=[];

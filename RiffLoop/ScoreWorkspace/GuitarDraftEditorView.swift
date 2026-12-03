@@ -116,7 +116,7 @@ private struct GuitarDraftWebEditor: UIViewRepresentable {
                         originalGP = data
                         load = "loadExistingGuitarGP('\(data.base64EncodedString())',JSON.parse(new TextDecoder().decode(Uint8Array.from(atob('\(schema)'),c=>c.charCodeAt(0)))))"
                     } else {
-                        load = "loadGuitarDraft(JSON.parse(new TextDecoder().decode(Uint8Array.from(atob('\(draft)'),c=>c.charCodeAt(0)))),JSON.parse(new TextDecoder().decode(Uint8Array.from(atob('\(schema)'),c=>c.charCodeAt(0)))))"
+                        load = "loadGuitarDraft(JSON.parse(new TextDecoder().decode(Uint8Array.from(atob('\(draft)'),c=>c.charCodeAt(0)))),JSON.parse(new TextDecoder().decode(Uint8Array.from(atob('\(schema)'),c=>c.charCodeAt(0)))),\(document.publishedHash != nil))"
                     }
                     web.evaluateJavaScript(load) { [weak self] _, error in
                         if let error { self?.reply(["message": "编辑页加载失败：\(error.localizedDescription)"]); return }
@@ -149,7 +149,9 @@ private struct GuitarDraftWebEditor: UIViewRepresentable {
                         try await Task.sleep(for: .milliseconds(65))
                         let result = try await sourceReader.image(for: source)
                         try Task.checkCancellation()
-                        sendSource(["token": token, "image": result.image, "label": result.label])
+                        sendSource(["token": token, "image": result.image, "label": result.label,
+                                    "width": result.width, "height": result.height, "tabTop": result.tabTop,
+                                    "tabHeight": result.tabHeight, "legacyLines": result.legacyLines])
                     } catch {
                         if !Task.isCancelled { sendSource(["token": token, "label": "原图无法显示：\(error.localizedDescription)"]) }
                     }
@@ -172,19 +174,21 @@ private struct GuitarDraftWebEditor: UIViewRepresentable {
                         reply(["saved": true, "message": "整份 GP 已保存。"])
                         return
                     }
-                    guard action == "save", document.gpURL == nil, let value = body["draft"] else { throw GuitarDraftStoreError.invalidDraft }
+                    let exportGP = action == "exportGP" || document.publishedHash != nil
+                    guard ["save", "exportGP"].contains(action), document.gpURL == nil, let value = body["draft"] else { throw GuitarDraftStoreError.invalidDraft }
                     let data = try JSONSerialization.data(withJSONObject: value)
                     guard data.count <= 8 * 1024 * 1024 else { throw GuitarDraftStoreError.tooLarge }
                     let draft = try JSONDecoder().decode(GuitarDraft.self, from: data)
                     guard draft.isValidForStorage else { throw GuitarDraftStoreError.invalidDraft }
-                    let result = try await GuitarResultSaver.shared.save(draft, id: document.id, replacing: saved, publishedHash: publishedHash)
-                    if let hash = result.publishedHash {
-                        if publishedHash != nil { publishedHash = hash }
+                    let result = try await GuitarResultSaver.shared.save(draft, id: document.id, replacing: saved,
+                                                                         exportGP: exportGP, publishedHash: publishedHash)
+                    saved = result.draft
+                    if let hash = result.hash {
+                        publishedHash = hash
                         document.didSaveGP?()
                     }
-                    saved = draft
-                    let savedForThisEditor = document.publishedHash == nil || result.publishedHash != nil
-                    reply(["saved": savedForThisEditor, "message": result.message])
+                    reply(["saved": !exportGP || result.hash != nil || document.publishedHash == nil,
+                           "exported": result.hash != nil, "message": result.exportError ?? ""])
                 } catch { reply(["message": "操作未完成：\(error.localizedDescription)"]) }
             }
         }
@@ -222,7 +226,7 @@ struct GuitarDraftLibraryView: View {
                         catch { message = error.localizedDescription }
                     }
                 }
-                Text("点谱面选音，编辑后试听；保存更新同一份曲谱，原素材保留。")
+                Text("保存进度后可以继续编辑。核对完成后，点“导出 GP”更新练习列表中的曲谱。")
             }
             ForEach(documents) { document in
                 HStack {

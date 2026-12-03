@@ -87,13 +87,13 @@ struct ScoreWorkspaceView: View {
     @State private var isImporterPresented = false
     @State private var selectedPhotos: [PhotosPickerItem] = []
     @State private var filePendingDeletion: URL?
+    @State private var materialToOpen: URL?
+    @State private var materialToFrame: URL?
 
     var body: some View {
         List {
             Section {
                 Text("在这里准备 PDF、照片或截图。素材会复制到制谱工作区，原文件不会被修改。")
-                    .foregroundStyle(.secondary)
-                Text("先打开素材框选六线谱，再在“区域顺序与间隔”中设置顺序、BPM 和拍号并识别。识别后进入编辑页核对。")
                     .foregroundStyle(.secondary)
             }
             Section {
@@ -109,26 +109,39 @@ struct ScoreWorkspaceView: View {
                         .foregroundStyle(.secondary)
                 }
                 ForEach(model.files, id: \.path) { url in
-                    HStack {
-                        NavigationLink {
-                            ScoreRegionEditorView(source: url)
+                    HStack(spacing: 8) {
+                        Button {
+                            materialToOpen = url
                         } label: {
                             HStack(spacing: 10) {
                                 ScoreMaterialThumbnailView(url: url)
                                 Text(url.lastPathComponent)
+                                    .lineLimit(2)
+                                    .truncationMode(.middle)
+                                    .multilineTextAlignment(.leading)
+                                Spacer(minLength: 0)
                             }
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                            .contentShape(Rectangle())
                         }
                         .accessibilityIdentifier("workspace.open.\(url.lastPathComponent)")
-                        Button("删除副本", role: .destructive) { filePendingDeletion = url }
-                            .disabled(model.isWorking)
-                            .accessibilityIdentifier("workspace.delete.\(url.lastPathComponent)")
+                        Button { materialToFrame = url } label: {
+                            Image(systemName: "crop").frame(width: 44, height: 44).contentShape(Rectangle())
+                        }
+                        .accessibilityLabel("调整识别框")
+                        Button(role: .destructive) { filePendingDeletion = url } label: {
+                            Text("删除副本").fixedSize().frame(minHeight: 44).contentShape(Rectangle())
+                        }
+                        .accessibilityIdentifier("workspace.delete.\(url.lastPathComponent)")
                     }
-                    // Keep deletion from activating the NavigationLink in the same List row.
                     .buttonStyle(.borderless)
+                    .disabled(model.isWorking)
                 }
             }
         }
         .navigationTitle("识别与编辑")
+        .navigationDestination(item: $materialToOpen) { ScoreMaterialEditorEntry(source: $0) }
+        .navigationDestination(item: $materialToFrame) { ScoreRegionEditorView(source: $0) }
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 PhotosPicker(selection: $selectedPhotos, maxSelectionCount: nil,
@@ -165,20 +178,17 @@ struct ScoreWorkspaceView: View {
                 }
             }
         }
-        .confirmationDialog("删除素材副本？", isPresented: Binding(
+        .alert("删除素材副本？", isPresented: Binding(
             get: { filePendingDeletion != nil },
             set: { if !$0 { filePendingDeletion = nil } }
-        ), titleVisibility: .visible) {
-            if let url = filePendingDeletion {
-                Button("删除 \(url.lastPathComponent)", role: .destructive) {
-                    Task { await model.removeCopy(url) }
-                    filePendingDeletion = nil
-                }
-                .accessibilityIdentifier("workspace.confirmDelete")
+        ), presenting: filePendingDeletion) { url in
+            Button("删除", role: .destructive) {
+                Task { await model.removeCopy(url) }
             }
-            Button("取消", role: .cancel) { filePendingDeletion = nil }
-        } message: {
-            Text("将删除工作区中的素材副本及其已保存的区域，不会删除原文件。")
+            .accessibilityIdentifier("workspace.confirmDelete")
+            Button("取消", role: .cancel) {}
+        } message: { url in
+            Text("删除「\(url.lastPathComponent)」的素材副本及识别框？原文件、已保存草稿及导出的 GP 都会保留。")
         }
         .alert("识别与编辑", isPresented: Binding(
             get: { model.message != nil },

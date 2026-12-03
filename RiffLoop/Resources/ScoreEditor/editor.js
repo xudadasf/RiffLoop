@@ -3,20 +3,42 @@ let session,schema,busy=false,savedHere=false,existingGP,pendingFont,barMenuRevi
 const $=id=>document.getElementById(id),core=GuitarDraftCore;
 const send=(action,payload={})=>window.webkit?.messageHandlers.guitarEditor.postMessage({action,...payload});
 const status=text=>{$('status').textContent=text;};
-const reference = new GuitarSourceReference(send, ({open,label,image}) => {
+let displayedImageToken;
+const reference = new GuitarSourceReference(send, ({open,label,image,token,width,height,tabTop,tabHeight,line}) => {
   document.body.classList.toggle('reference-open',open);
   $('source').setAttribute('aria-pressed',String(open));
   $('reference').hidden=!open;
   $('sourceLabel').textContent=label||'';
-  const img=$('sourceImage');
-  img.hidden=!image;
-  if(image)img.src='data:image/jpeg;base64,'+image;else img.removeAttribute('src');
+  const figure=$('sourceFigure'), img=$('sourceImage'), mark=$('sourceMeasure');
+  figure.toggleAttribute('hidden',!image);
+  if(!image){img.removeAttribute('href');displayedImageToken=undefined;}
+  else if(displayedImageToken!==token){
+    displayedImageToken=token;
+    figure.setAttribute('viewBox',`0 0 ${width||1} ${height||1}`);
+    img.setAttribute('href','data:image/jpeg;base64,'+image);
+  }
+  mark.style.display=image&&line?'':'none';
+  if(image&&line){
+    figure.setAttribute('aria-label',`当前第 ${session.bar+1} 小节，红线标出原谱位置`);
+    mark.setAttribute('x1',line[0]*width);mark.setAttribute('y1',(tabTop+tabHeight*line[1])*height);
+    mark.setAttribute('x2',line[2]*width);mark.setAttribute('y2',(tabTop+tabHeight*line[3])*height);
+  }else figure.setAttribute('aria-label','当前识别区域的原谱');
 });
 window.guitarSourceReply=result=>reference.receive(result);
-function perform(fn,keepDigits=false){if(busy)return;surface?.pause();if(!keepDigits)session?.endDigits();const before=session&&[session.revision,session.bar,session.beat,session.string].join(':');try{fn();render(!session.noteRange&&!session.anchor?.wholeBars&&before!==[session.revision,session.bar,session.beat,session.string].join(':'));}catch(e){status(e.message);if($('panel').open)$('panelError').textContent=e.message;}}
+function perform(fn,keepDigits=false){
+  if(busy)return;
+  surface?.pause();
+  if(!keepDigits)session?.endDigits();
+  const revision=session?.revision,bar=session?.bar,beat=session?.beat,string=session?.string;
+  try{
+    fn();
+    const navigated=revision===session.revision&&(bar!==session.bar||beat!==session.beat||string!==session.string);
+    render(navigated&&!session.noteRange&&!session.anchor?.wholeBars);
+  }catch(e){status(e.message);if($('panel').open)$('panelError').textContent=e.message;}
+}
 function button(text,action,parent){const el=document.createElement('button');el.textContent=text;el.onclick=()=>perform(action,parent.id==='keypad'&&/^\d$/.test(text));parent.append(el);return el;}
 function field(label,value,change,options){const row=document.createElement('label');row.append(document.createTextNode(label));const input=document.createElement(options?'select':'input');input.setAttribute('aria-label',label);if(options){for(const [name,val] of options){const o=document.createElement('option');o.value=val;o.textContent=name;input.append(o);}}else input.type=typeof value==='number'?'number':'text';input.value=value;input.onchange=()=>perform(()=>change(options||input.type==='number'?Number(input.value):input.value));row.append(input);$('panelBody').append(row);return input;}
-function panel(title){surface?.pause();$('panelTitle').textContent=title;$('panelBody').replaceChildren();$('panelError').textContent='';if(!$('panel').open)$('panel').showModal();}
+function panel(title){surface?.pause();$('panelTitle').textContent=title;$('panelBody').replaceChildren();$('panelBody').className='';$('panelError').textContent='';if(!$('panel').open)$('panel').showModal();$('panelBody').scrollTop=0;}
 function heading(text){const h=document.createElement('h3');h.textContent=text;$('panelBody').append(h);}
 function text(value){const p=document.createElement('p');p.textContent=value;$('panelBody').append(p);}
 function select(beat,string,bar=session.bar){
@@ -34,7 +56,8 @@ function select(beat,string,bar=session.bar){
 function markers(b){let names=[];if(b.tupletNumerator!==b.tupletDenominator)names.push(`${b.tupletNumerator}:${b.tupletDenominator}`);for(const spec of schema){let val=spec.scope==='beat'?b.effects[spec.id]:null;if(spec.scope==='note'){if(b.notes.some(n=>n.effects[spec.id]!==undefined&&n.effects[spec.id]!==0&&n.effects[spec.id]!==spec.default))names.push(spec.label);}else if(val!==undefined&&val!==0&&val!==spec.default)names.push(spec.label);}if(b.notes.some(n=>n.bend.length))names.push('推弦');if(b.whammy.length)names.push('摇把');if(b.tremolo)names.push('震音');return [...new Set(names)].join(' · ');}
 function render(reveal=false){if(!session)return;session.clamp();const d=session.draft,bar=session.currentBar;
   $('undo').disabled=!session.undoStack.length||busy;$('redo').disabled=!session.redoStack.length||busy;
-  $('save').textContent=session.dirty||!savedHere?'保存':'已保存';$('prev').disabled=session.bar===0;$('next').disabled=session.bar===d.bars.length-1;
+  const moved=!existingGP&&!editsPublishedGP&&JSON.stringify(cursorPosition())!==savedPosition;
+  $('save').textContent=session.dirty||!savedHere||moved?(existingGP||editsPublishedGP?'保存':'保存进度'):'已保存';$('prev').disabled=session.bar===0;$('next').disabled=session.bar===d.bars.length-1;
   const choice=$('barChoice');
   if(barMenuRevision!==session.revision){
     while(choice.options.length>d.bars.length)choice.remove(choice.options.length-1);
@@ -87,9 +110,21 @@ const rangeSelection={
     render();
   }
 };
-window.loadGuitarDraft=(draft,techniques)=>{
+let editsPublishedGP=false,savedPosition;
+const cursorPosition=()=>({bar:session.bar,beat:session.beat,string:session.string});
+function draftForSave(){return {...session.draft,editorPosition:cursorPosition()};}
+window.loadGuitarDraft=(draft,techniques,published=false)=>{
+  editsPublishedGP=published;
+  $('exportGP').hidden=published||Boolean(existingGP);
+  GuitarSourceReference.indexLegacyBars(draft.bars);
   toolHelp.cancel();toolHelp.hide();
   schema=techniques;core.validate(draft,schema,false);session=new GuitarEdit.Session(draft,d=>{core.validate(d,schema,false);if(existingGP)GuitarGP.check(existingGP,d);});
+  const position=draft.editorPosition;
+  if(!existingGP&&!published&&position&&[position.bar,position.beat,position.string].every(Number.isSafeInteger)){
+    session.bar=position.bar;session.beat=position.beat;session.string=Math.max(1,Math.min(6,position.string));
+    session.clamp();
+  }
+  savedPosition=JSON.stringify(cursorPosition());
   barMenuRevision=undefined;
   session.sourceStaff=existingGP?.option.staff;
   surface=new GuitarScoreSurface($('engraving'),$('noteTargets'),(bar,beat,string)=>{select(beat,string,bar);surface.seekSelection();},state=>{playing=state.playing;$('play').disabled=!state.ready;$('play').textContent=state.ready?(playing?'暂停':'播放'):'加载音色';},status,rangeSelection);
@@ -115,7 +150,7 @@ window.loadExistingGuitarGP=(encoded,techniques)=>{
 };
 window.pauseGuitarEditor=()=>{toolHelp.flush();toolHelp.hide();surface?.pause();};
 window.disposeGuitarEditor=()=>{toolHelp.cancel();toolHelp.hide();surface?.destroy();};
-window.guitarReply=(result)=>{busy=false;document.body.inert=false;if(result.saved&&session){session.saved=session.serializedDraft;savedHere=true;render();}status(result.saved?'':result.message||'');};
+window.guitarReply=(result)=>{busy=false;document.body.inert=false;if(result.saved&&session){session.saved=session.serializedDraft;savedPosition=JSON.stringify(cursorPosition());savedHere=true;render();}status(result.message||(result.exported&&!editsPublishedGP?'已导出到 GP 练习列表。':''));};
 window.guitarRequestClose=()=>{toolHelp.flush();toolHelp.hide();surface?.pause();if(session?.dirty)send('closeDirty');else send('close');};
 $('close').onclick=()=>window.guitarRequestClose();
 
@@ -127,7 +162,17 @@ $('save').onclick=()=>{if(busy)return;surface.pause();
       for(let i=0;i<bytes.length;i+=8192)chunks.push(String.fromCharCode(...bytes.subarray(i,i+8192)));
       busy=true;document.body.inert=true;send('saveGP',{file:btoa(chunks.join(''))});
     }catch(e){busy=false;document.body.inert=false;status(e.message);}
-  }else{busy=true;document.body.inert=true;send('save',{draft:session.draft});}};
+  }else if(editsPublishedGP){exportDraft();}
+  else{busy=true;document.body.inert=true;send('save',{draft:draftForSave()});}};
+function exportDraft(){
+  if(busy||!session||existingGP)return;
+  toolHelp.flush();
+  surface.pause();
+  try{core.validate(session.draft,schema,true);}
+  catch(e){status(e.message);return;}
+  busy=true;document.body.inert=true;send('exportGP',{draft:draftForSave()});
+}
+$('exportGP').onclick=exportDraft;
 $('prev').onclick=()=>perform(()=>{session.clearSelection();session.bar--;session.beat=0;});$('next').onclick=()=>perform(()=>{session.clearSelection();session.bar++;session.beat=0;});$('barChoice').onchange=e=>perform(()=>{session.clearSelection();session.bar=Number(e.target.value);session.beat=0;});
 function toggleReference(open){
   if(!session)return;
@@ -136,7 +181,6 @@ function toggleReference(open){
   if(open)requestAnimationFrame(()=>surface?.revealSelection());
 }
 $('source').onclick=()=>toggleReference(!reference.open);
-$('hideSource').onclick=()=>toggleReference(false);
 $('preview').onclick=()=>{document.body.classList.toggle('reading');$('preview').textContent=document.body.classList.contains('reading')?'编辑':'阅读';surface.api.render();};
 $('play').onclick=()=>{if(playing)surface.pause();else{send('activateAudio');surface.play();}};$('stop').onclick=()=>surface.stop();
 $('loop').onclick=()=>{const enabled=$('loop').getAttribute('aria-pressed')!=='true';$('loop').setAttribute('aria-pressed',String(enabled));surface.loop(enabled);};

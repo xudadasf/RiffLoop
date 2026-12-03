@@ -48,6 +48,44 @@ final class GuitarPracticeFileStoreTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: file), data(8))
     }
 
+    @MainActor func testSavingProgressNeverPublishesAndKeepsMaterialAfterDeletingSourceBars() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let drafts = GuitarDraftStore(folder: root.appendingPathComponent("drafts"))
+        let scores = root.appendingPathComponent("scores")
+        let practice = GuitarPracticeFileStore(folder: scores, receipts: root.appendingPathComponent("receipts"), drafts: drafts)
+        let saver = GuitarResultSaver(store: drafts, practice: practice)
+        let material = ScoreSequenceMaterial(name: "photo.jpg", sourceDigest: String(repeating: "a", count: 64))
+        let source = GuitarSource(name: material.name, digest: material.sourceDigest, page: 0,
+                                  region: ScoreRegion(x: 0, y: 0, width: 1, height: 1))
+        let original = GuitarDraft(bars: [GuitarBar(source: source)])
+        let id = try await drafts.create(original)
+        let legacyMatches = try await drafts.matches(for: material)
+        XCTAssertEqual(legacyMatches.map(\.id), [id])
+
+        let edited = GuitarDraft(title: "手动编辑")
+        let valid = try await saver.save(edited, id: id, replacing: original, exportGP: false, publishedHash: nil)
+        let url = scores.appendingPathComponent(GuitarPracticeFileStore.fileName(id))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path), "Even a valid progress save must not publish")
+        let matches = try await drafts.matches(for: material)
+        XCTAssertEqual(matches.map(\.id), [id])
+        let other = try await drafts.matches(for: .init(name: material.name, sourceDigest: String(repeating: "b", count: 64)))
+        XCTAssertTrue(other.isEmpty)
+        var invalid = valid.draft
+        invalid.bars[0].beats = [GuitarBeat(duration: 4)]
+        let held = try await saver.save(invalid, id: id, replacing: valid.draft, exportGP: false, publishedHash: nil)
+        XCTAssertNil(held.exportError)
+        let prior = try await practice.publish(data(1), id: id)
+        let blocked = try await saver.save(held.draft, id: id, replacing: held.draft, exportGP: true, publishedHash: prior.hash)
+        XCTAssertNil(blocked.hash)
+        XCTAssertNotNil(blocked.exportError)
+        XCTAssertEqual(try Data(contentsOf: url), data(1))
+        let restored = try await drafts.load(id)
+        XCTAssertEqual(restored, held.draft)
+        let legacyGP = await practice.editableDocument(for: url)
+        XCTAssertNil(legacyGP, "Old GP receipts cannot establish that an independently edited draft matches the GP bytes")
+    }
+
     func testInterruptedReceiptCanRecoverWithoutAnotherFile() async throws {
         let root = try folder(); defer { try? FileManager.default.removeItem(at: root) }
         let receipts = root.appendingPathComponent("receipts"), store = GuitarPracticeFileStore(folder: root, receipts: receipts), id = UUID()
@@ -67,11 +105,19 @@ final class GuitarPracticeFileStoreTests: XCTestCase {
         let drafts = GuitarDraftStore(folder: root.appendingPathComponent("drafts"))
         let store = GuitarPracticeFileStore(folder: root.appendingPathComponent("scores"),
                                             receipts: root.appendingPathComponent("receipts"), drafts: drafts)
-        let id = try await drafts.create(GuitarDraft())
-        let first = try await store.publish(data(1), id: id)
+        let revision = UUID()
+        let draft = GuitarDraft(editRevision: revision)
+        let id = try await drafts.create(draft)
+        let first = try await store.publish(data(1), id: id, draftRevision: revision)
         let document = await store.editableDocument(for: first.url)
         let openedHash = try XCTUnwrap(document?.publishedHash)
         XCTAssertEqual(openedHash, first.hash)
+        var progress = draft
+        progress.editRevision = UUID()
+        progress.title = "未导出的修改"
+        try await drafts.update(progress, id: id, replacing: draft)
+        let staleLink = await store.editableDocument(for: first.url)
+        XCTAssertNil(staleLink, "Opening the GP must read its bytes when the saved progress is newer")
         let second = try await store.publish(data(2), id: id, replacing: openedHash)
         do {
             _ = try await store.publish(data(3), id: id, replacing: openedHash)

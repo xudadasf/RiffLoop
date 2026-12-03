@@ -195,14 +195,19 @@ actor ScoreRegionsStore {
     }
 
     /// Call before deleting the source, while its content is still readable.
+    func materialDigest() throws -> String {
+        try ScoreMaterialAccess.synchronized { try checkedSourceDigest() }
+    }
+
     func prepareRemoval() throws -> ScoreRegionsRemoval {
         try ScoreMaterialAccess.synchronized {
-            let document = try readDocument()
+            // Removing a confirmed copy must also work when its saved boxes cannot be decoded.
+            let sourceDigest = try checkedSourceDigest()
             guard let generation else { throw ScoreRegionsError.unreadableSource }
             return ScoreRegionsRemoval(generation: generation,
                                        source: source.standardizedFileURL,
-                                       metadata: metadataURL(for: document.sourceDigest),
-                                       sourceDigest: document.sourceDigest)
+                                       metadata: metadataURL(for: sourceDigest),
+                                       sourceDigest: sourceDigest)
         }
     }
 
@@ -218,7 +223,7 @@ actor ScoreRegionsStore {
         SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 
-    private func readDocument() throws -> ScoreRegionsDocument {
+    private func checkedSourceDigest() throws -> String {
         let currentGeneration = ScoreMaterialAccess.current(source)
         if let generation, generation != currentGeneration { throw ScoreRegionsError.sourceChanged }
         guard let attributes = try? FileManager.default.attributesOfItem(atPath: source.path),
@@ -227,7 +232,11 @@ actor ScoreRegionsStore {
         }
         if generation == nil { generation = currentGeneration }
         try ScoreRegionDeletionMarker.cancelIfSourceExists(source: source, regions: folder)
-        let sourceDigest = try digestForSource()
+        return try digestForSource()
+    }
+
+    private func readDocument() throws -> ScoreRegionsDocument {
+        let sourceDigest = try checkedSourceDigest()
         let manager = FileManager.default
         let currentURL = metadataURL(for: sourceDigest)
         if manager.fileExists(atPath: currentURL.path) {

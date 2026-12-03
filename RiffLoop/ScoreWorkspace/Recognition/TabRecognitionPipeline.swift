@@ -76,6 +76,8 @@ actor TabRecognitionPipeline {
         for system in systems {
             for pair in zip(system.boundaries, system.boundaries.dropFirst()) {
                 try Task.checkCancellation()
+                var measureSource = source
+                measureSource?.measureLine = raster.measureLine(system: system, left: pair.0, right: pair.1)
                 var candidates: [(x: Double, note: GuitarNote, score: Float)] = []
                 var problems = ["数字、弦位及技巧请对照原图核对"]
                 for (stringIndex, row) in raster.localRows(system, left: pair.0, right: pair.1).enumerated() {
@@ -182,7 +184,7 @@ actor TabRecognitionPipeline {
                         groups[groups.count-1].notes.append(item.note)
                     } else { groups.append((item.x,[item.note])) }
                 }
-                if groups.isEmpty { bars.append(GuitarDraft.placeholder(settings: settings, source: source, reason: problems.joined(separator: "；"))); continue }
+                if groups.isEmpty { bars.append(GuitarDraft.placeholder(settings: settings, source: measureSource, reason: problems.joined(separator: "；"))); continue }
                 // Never drop recognized notes to fit a guessed measure count.
                 // A pathological large group is split explicitly and flagged.
                 for start in stride(from: 0, to: groups.count, by: 128) {
@@ -205,7 +207,7 @@ actor TabRecognitionPipeline {
                     }
                     var reviews = Array(problems.prefix(62)) + [beamDuration == nil ? "时值暂用默认；请核对开头休止和连音" : "时值依据一致符梁；技巧仍需人工核对"]
                     if groups.count > 128 { reviews.append("候选过多，已临时拆节，需重新核对小节边界") }
-                    bars.append(GuitarBar(beats: beats, review: reviews, source: source))
+                    bars.append(GuitarBar(beats: beats, review: reviews, source: measureSource))
                 }
             }
         }

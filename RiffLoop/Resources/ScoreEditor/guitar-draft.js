@@ -56,6 +56,8 @@ function validate(draft,schema,complete=true){
       for(const note of beat.notes){
         if(!integer(note.string,1,6)||(note.fret!=null&&!integer(note.fret,0,36)))fail('Invalid note');
         validateEffects(note.effects,'note',schema);curve(note.bend);
+        if(complete&&note.fret==null&&!note.effects.isDead)
+          fail(`第 ${i+1} 小节的第 ${note.string} 弦品位待填写，请输入品位或删除该音。`);
       }
     }
     if(complete){

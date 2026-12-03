@@ -7,6 +7,30 @@ import XCTest
 
 @MainActor
 final class ScorePageRendererTests: XCTestCase {
+    func testMeasureUnderlineUsesDetectedWidthsAndOriginalPhotoSlope() throws {
+        let width = 460, height = 180
+        var pixels = [UInt8](repeating: 255, count: width * height)
+        for x in 20..<430 {
+            let offset = Int((Double(x) * 0.05).rounded())
+            for row in 0..<6 {
+                let y = 42 + 12 * row + offset
+                pixels[y * width + x] = 0
+                pixels[(y+1) * width + x] = 0
+            }
+            if (129...132).contains(x) {
+                for y in (42+offset)...(103+offset) { pixels[y*width+x] = 0 }
+            }
+        }
+        let raster = try TabRaster(width: width, height: height, pixels: pixels).deskewed()
+        let system = try XCTUnwrap(raster.systems().first)
+        XCTAssertEqual(system.boundaries.count, 3)
+        guard system.boundaries.count == 3 else { return }
+        let line = try XCTUnwrap(raster.measureLine(system: system, left: system.boundaries[1], right: system.boundaries[2]))
+        XCTAssertEqual(line.x1 * Double(width), 130, accuracy: 5)
+        XCTAssertEqual(line.x2 * Double(width), 430, accuracy: 5)
+        XCTAssertEqual((line.y2-line.y1) * Double(height), 15, accuracy: 3)
+    }
+
     func testReviewCropFindsPairedFiveLineStaffAndLeavesOtherTABSystemsAlone() throws {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1

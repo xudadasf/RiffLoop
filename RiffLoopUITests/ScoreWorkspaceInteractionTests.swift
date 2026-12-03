@@ -33,16 +33,11 @@ final class ScoreWorkspaceInteractionTests: XCTestCase {
         let remove = app.buttons["workspace.delete.\(first)"]
         XCTAssertTrue(remove.waitForExistence(timeout: 10))
         remove.tap()
-        let confirm = app.buttons["workspace.confirmDelete"]
+        let confirm = app.alerts.buttons["删除"]
         XCTAssertTrue(confirm.waitForExistence(timeout: 5), "Delete must open confirmation, not the material editor")
         XCTAssertFalse(app.buttons["region.delete"].exists, "A delete tap must never activate the row's NavigationLink")
-        XCTAssertTrue(confirm.label.contains(first))
-
-        // iPad confirmation dialogs cancel when their outside region is tapped.
-        let dismiss = app.otherElements["PopoverDismissRegion"]
-        if dismiss.exists {
-            dismiss.coordinate(withNormalizedOffset: CGVector(dx: 0.98, dy: 0.98)).tap()
-        } else { app.buttons["取消"].tap() }
+        XCTAssertTrue(app.alerts.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", first)).firstMatch.exists)
+        app.alerts.buttons["取消"].tap()
         XCTAssertTrue(confirm.waitForNonExistence(timeout: 5))
         XCTAssertTrue(app.buttons["workspace.open.\(first)"].exists)
         XCTAssertTrue(app.buttons["workspace.open.\(second)"].exists)

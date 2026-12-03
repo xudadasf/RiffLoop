@@ -53,6 +53,21 @@ actor GuitarDraftStore {
         }.sorted { $0.uuidString < $1.uuidString }
     }
 
+    struct MaterialMatch: Identifiable, Sendable {
+        let id: UUID
+        let title: String
+        let barCount: Int
+        let modified: Date
+    }
+
+    func matches(for material: ScoreSequenceMaterial) throws -> [MaterialMatch] {
+        try listIDs().compactMap { id -> MaterialMatch? in
+            guard let draft = try? load(id), draft.materials.contains(material) else { return nil }
+            let date = try fileURL(id).resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+            return MaterialMatch(id: id, title: draft.title, barCount: draft.bars.count, modified: date ?? .distantPast)
+        }.sorted { $0.modified > $1.modified }
+    }
+
     func load(_ id: UUID) throws -> GuitarDraft {
         let url = fileURL(id)
         // O_NOFOLLOW and fstat inspect the opened object, not an earlier path

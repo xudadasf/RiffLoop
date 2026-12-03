@@ -34,7 +34,9 @@ assert.equal(reopen(alternate).tempo,70);
   assert.equal(core.barTiming(original,2).mismatch,true,'Recognition drafts use their explicit rest durations');
 }
 const empty = draft([[beat(1,[note(1,null)])]]);
-assert.equal(reopen(empty).tracks[0].staves[0].bars[0].voices[0].beats[0].isRest,true);
+assert.doesNotThrow(()=>core.validate(empty,schema,false));
+assert.throws(()=>reopen(empty),/第 1 小节.*品位/,'Export may not silently discard unresolved notes');
+assert.doesNotThrow(()=>reopen(draft([[beat(1,[note(1,null,{isDead:1})])]])));
 assert.equal(empty.bars[0].beats[0].notes[0].fret,null,'Unknowns remain unknown in the editor');
 const before = JSON.stringify(input); reopen(input); assert.equal(JSON.stringify(input),before);
 for (const id of ['isPalmMute','isDead','isGhost','isStaccato','isLetRing','isLeftHandTapped']) {

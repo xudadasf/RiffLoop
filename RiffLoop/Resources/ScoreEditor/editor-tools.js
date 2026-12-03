@@ -119,8 +119,8 @@ function buildTools(){
     tool('自定连音',()=>{panel('连音比例');field('几个音',session.currentBeat.tupletNumerator,v=>session.change(()=>session.selectedBeats.forEach(b=>b.tupletNumerator=v)));field('占几个音的时间',session.currentBeat.tupletDenominator,v=>session.change(()=>session.selectedBeats.forEach(b=>b.tupletDenominator=v)));});
   }else if(activeTool==='attach'){
     tool('文字',()=>{panel('文字标记');field('文字标记',session.currentBeat.text||'',v=>session.change(()=>session.currentBeat.text=v));});
-    tool('段落',()=>{panel('段落名称');field('段落名称',session.currentBar.section||'',v=>session.change(()=>session.currentBar.section=v));});
-    tool('左手指法',()=>openAdvanced(['leftHandFinger']));tool('右手指法',()=>openAdvanced(['rightHandFinger']));effect('显示弦号','note','showStringNumber');tool('小节设置',()=>$('bars').click());
+    tool('段落',()=>{panel('段落名称');field('段落名称',session.currentBar.section||'',v=>session.change(()=>session.currentBar.section=v));},{disabled:()=>!!existingGP});
+    tool('左手指法',()=>openAdvanced(['leftHandFinger']));tool('右手指法',()=>openAdvanced(['rightHandFinger']));effect('显示弦号','note','showStringNumber');tool('小节设置',()=>$('bars').click(),{disabled:()=>!!existingGP});
   }else if(activeTool==='note'){
     effect('连奏','beat','isLegatoOrigin');tool('颤音',()=>openAdvanced(['note:trillValue','note:trillSpeed']));tool('回音 / 波音',()=>openAdvanced(['note:ornament']));
     tool('装饰音类型',()=>openAdvanced(['beat:graceType']));

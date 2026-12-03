@@ -2,6 +2,27 @@ import XCTest
 @testable import RiffLoop
 
 final class ScoreWorkspaceStoreTests: XCTestCase {
+    func testConfirmedRemovalWorksWithUnreadableRegionRecord() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let original = root.appendingPathComponent("photo.jpg")
+        try Data("photo".utf8).write(to: original)
+        let records = root.appendingPathComponent("Regions", isDirectory: true)
+        let store = ScoreWorkspaceStore(folder: root.appendingPathComponent("Imports"), regionsFolder: records)
+        let copy = try await store.importCopy(from: original)
+        let regions = ScoreRegionsStore(source: copy, folder: records)
+        try await regions.savePage(index: 0, rotation: 0, regions: [ScoreRegion(x: 0, y: 0, width: 1, height: 1)])
+        let metadata = try XCTUnwrap(FileManager.default.contentsOfDirectory(at: records, includingPropertiesForKeys: nil).first)
+        try Data("incomplete metadata".utf8).write(to: metadata)
+        let removal = try await regions.prepareRemoval()
+        let result = try await store.removeCopy(copy, removal: removal)
+        XCTAssertNil(result.cleanupError)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: metadata.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: copy.path))
+        XCTAssertEqual(try Data(contentsOf: original), Data("photo".utf8))
+    }
+
     func testImportCopiesAndDuplicateNamesDoNotOverwriteSourceOrFirstCopy() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

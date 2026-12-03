@@ -52,6 +52,24 @@ async function checkControls(page){
   });
   assert.deepEqual(issues,[]);
 }
+async function checkParameterSheet(page){
+  await page.locator('#techniques').tap();
+  await page.getByRole('button',{name:'更多设置',exact:true}).tap();
+  const nav=page.getByRole('navigation',{name:'技巧参数分类'});
+  await nav.waitFor({state:'visible'});
+  await capture(page,`technique-settings-${page.viewportSize().width}.png`);
+  const keys=new Set();
+  for(const tab of await nav.getByRole('button').all()){
+    await tab.tap();
+    assert.equal(await tab.getAttribute('aria-pressed'),'true');
+    const size=await tab.boundingBox();
+    assert.ok(size.width>=44&&size.height>=44,'Parameter categories have finger-sized targets');
+    for(const key of await page.locator('.parameterFields [data-technique]').evaluateAll(els=>els.map(e=>e.dataset.technique)))keys.add(key);
+    assert.ok(await page.locator('#panelClose').evaluate(b=>{const r=b.getBoundingClientRect();return b.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));}),'Close stays reachable');
+  }
+  assert.deepEqual(keys,new Set(schema.map(s=>s.scope+':'+s.id)));
+  await page.locator('#panelClose').tap();
+}
 (async()=>{const server=http.createServer(async(req,res)=>{try{const name=path.resolve(root,'.'+decodeURIComponent(new URL(req.url,'http://localhost').pathname));if(!name.startsWith(root+path.sep))throw Error();const data=await fs.readFile(name);res.setHeader('Content-Type',name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':name.endsWith('.svg')?'image/svg+xml':name.endsWith('.html')?'text/html':'application/octet-stream');res.end(data);}catch{res.statusCode=404;res.end();}});await new Promise(r=>server.listen(0,'127.0.0.1',r));let browser;try{
 browser=await pw.chromium.launch({headless:true,executablePath:process.env.RIFFLOOP_BROWSER});const page=await browser.newPage({viewport:{width:1133,height:744},deviceScaleFactor:2,hasTouch:true});const errors=[];page.on('pageerror',e=>{errors.push(e.message);console.error(e.stack)});await page.addInitScript(()=>{window.messages=[];window.webkit={messageHandlers:{guitarEditor:{postMessage:m=>window.messages.push(m)}}};});
 await page.goto(`http://127.0.0.1:${server.address().port}/ScoreEditor/editor.html`);await page.waitForFunction(()=>window.messages.some(m=>m.action==='ready'));
@@ -60,8 +78,9 @@ const reviewPage=await browser.newPage({viewport:{width:1133,height:744},hasTouc
 await reviewPage.addInitScript(()=>{window.requests=[];window.webkit={messageHandlers:{guitarEditor:{postMessage:m=>requests.push(m)}}};});
 await reviewPage.goto(page.url());
 const frame=(id,n)=>({name:'review.pdf',digest:'a'.repeat(64),page:n,region:{id,x:.05,y:.1,width:.9,height:.2}});
-const reviewDraft={...fixture,bars:[{...fixture.bars[0],review:['待核对节奏'],source:frame('one',0)},{...fixture.bars[0],source:frame('two',1)},fixture.bars[0]]};
+const reviewDraft={...fixture,editorPosition:{bar:0,beat:1,string:3},bars:[{...fixture.bars[0],review:['待核对节奏'],source:frame('one',0)},{...fixture.bars[0],source:frame('two',1)},fixture.bars[0]]};
 await reviewPage.evaluate(({draft,schema})=>loadGuitarDraft(draft,schema),{draft:reviewDraft,schema});
+assert.deepEqual(await reviewPage.evaluate(()=>[session.bar,session.beat,session.string]),[0,1,3]);
 assert.equal(await reviewPage.locator('#status').textContent(),'','Review flags do not create a permanent instruction banner');
 assert.equal(await reviewPage.locator('#status').evaluate(el=>el.getBoundingClientRect().height),0);
 await reviewPage.locator('#source').click();
@@ -72,7 +91,11 @@ const secondToken=await currentToken();
 assert.ok(secondToken>firstToken);
 await reviewPage.evaluate(token=>guitarSourceReply({token,image:'stale',label:'wrong frame'}),firstToken);
 assert.equal(await reviewPage.locator('#sourceImage').isVisible(),false);
-await reviewPage.evaluate(token=>guitarSourceReply({token,image:'AA==',label:'第 2 页 · 识别框 2'}),secondToken);
+await reviewPage.evaluate(token=>guitarSourceReply({token,image:'AA==',label:'第 2 页 · 识别框 2',
+  width:400,height:100,tabTop:.2,tabHeight:.8,legacyLines:[[.12,.8,.89,.84]]}),secondToken);
+assert.equal(await reviewPage.locator('#sourceMeasure').getAttribute('x1'),'48');
+assert.equal(await reviewPage.locator('#sourceMeasure').getAttribute('x2'),'356');
+assert.equal(await reviewPage.locator('#sourceMeasure').isVisible(),true);
 assert.equal(await reviewPage.locator('#sourceLabel').textContent(),'第 2 页 · 识别框 2');
 for(const [width,height] of [[1133,744],[744,1133]]){
   await reviewPage.setViewportSize({width,height});
@@ -89,7 +112,7 @@ for(const [width,height] of [[1133,744],[744,1133]]){
 }
 await reviewPage.locator('#next').click();
 assert.equal(await reviewPage.locator('#sourceLabel').textContent(),'此小节没有对应原图');
-await reviewPage.locator('#hideSource').click();
+await reviewPage.locator('#source').click();
 assert.equal(await reviewPage.locator('#reference').isVisible(),false);
 await reviewPage.evaluate(()=>{
   session.change(d=>{d.bars=[3,5,4].map(count=>({...GuitarEdit.bar(),beats:Array.from({length:count},
@@ -108,10 +131,19 @@ await reviewPage.locator('#undo').tap();
 await expectTimingLines(reviewPage,[0,1]);
 await reviewPage.locator('#redo').tap();
 await expectTimingLines(reviewPage,[1]);
+await reviewPage.locator('#exportGP').tap();
+assert.match(await reviewPage.locator('#status').textContent(),/第 2 小节/);
+assert.equal(await reviewPage.evaluate(()=>requests.some(m=>m.action==='exportGP')),false);
+await reviewPage.locator('#save').tap();
+assert.equal(await reviewPage.evaluate(()=>requests.at(-1).action),'save','Invalid measures still allow progress saves');
+assert.deepEqual(await reviewPage.evaluate(()=>requests.at(-1).draft.editorPosition),await reviewPage.evaluate(()=>({bar:session.bar,beat:session.beat,string:session.string})));
+await reviewPage.evaluate(()=>guitarReply({saved:true}));
 await reviewPage.locator('#barChoice').selectOption('1');
 assert.match(await reviewPage.locator('#timing').textContent(),/5 \/ 4 拍 · 时值未齐/);
 await activateTool(reviewPage.locator('#deleteBeat'),'tap');
 await expectTimingLines(reviewPage,[]);
+await reviewPage.locator('#exportGP').tap();
+assert.equal(await reviewPage.evaluate(()=>requests.at(-1).action),'exportGP','A corrected score reaches explicit export');
 await reviewPage.close();
 // The native bridge loads the draft asynchronously. Static HTML controls must
 // not accept a tap before the draft and its final layout are available.
@@ -159,7 +191,7 @@ await page.locator('#play').click();await page.waitForFunction(()=>{const sample
 await page.locator('#play').click();const paused=await page.evaluate(()=>scoreEditor.api.tickPosition);await page.waitForTimeout(350);assert.equal(await page.evaluate(()=>scoreEditor.api.playerState),0);assert.ok(Math.abs(await page.evaluate(()=>scoreEditor.api.tickPosition)-paused)<=2,'Paused MIDI position must remain fixed (integer tick rounding)');assert.equal(await page.evaluate(()=>scoreEditor.api.player.output.riffloopDestination.gain.value),0,'Pause immediately silences the audio gate');
 await page.locator('#play').click();await page.locator('#stop').click();await page.waitForTimeout(350);assert.equal(await page.evaluate(()=>scoreEditor.api.playerState),0);assert.ok(await page.evaluate(()=>scoreEditor.api.tickPosition)<=1,'Stop returns to the first MIDI tick');assert.equal(await page.evaluate(()=>scoreEditor.api.player.output.riffloopDestination.gain.value),0);
 await page.locator('#keypad button').filter({hasText:/^5$/}).click();await page.waitForFunction(()=>!document.getElementById('play').disabled);await page.locator('#play').click();await page.waitForFunction(()=>scoreEditor.api.playerState===1&&scoreEditor.api.tickPosition>100);await page.locator('#stop').click();
-await page.locator('#save').click();assert.equal(await page.evaluate(()=>messages.at(-1).action),'save');await page.evaluate(()=>guitarReply({saved:true,message:'已保存同一份曲谱'}));assert.equal(await page.locator('#save').textContent(),'已保存');assert.equal(await page.locator('#export').count(),0);
+await page.locator('#save').click();assert.equal(await page.evaluate(()=>messages.at(-1).action),'save');await page.evaluate(()=>guitarReply({saved:true,message:'已保存同一份曲谱'}));assert.equal(await page.locator('#save').textContent(),'已保存');assert.ok(await page.locator('#exportGP').isVisible());
 // A synthetic multi-system score checks hit positions and the real mini layout.
 await page.evaluate(()=>{session.change(d=>{d.title='电吉他编辑与试听';d.bars=Array.from({length:8},(_,i)=>({...GuitarEdit.bar(),section:i===0?'前奏':i===4?'主歌':'',beats:Array.from({length:8},(_,j)=>({...GuitarEdit.beat(8),notes:[GuitarEdit.note(j<4?2:3,[8,10,8,10,6,8,6,8][j])]}))}));d.bars[0].beats[2].notes.push(GuitarEdit.note(4,19));d.bars[2].beats[0].notes=[{string:4,effects:{},bend:[],review:['待核对']}];d.bars[0].beats[0].notes[0].effects.isHammerPullOrigin=1;d.bars[1].beats[3].notes[0].effects.vibrato=1;});session.bar=0;session.beat=1;session.string=2;render();});
 await page.waitForSelector('.scoreTarget[data-bar="7"]');assert.equal(await target(2,0,4).textContent(),'?', 'Swift omitted nil frets remain visible as unknown notes');await target(0,1,2).click();assert.equal(await page.evaluate(()=>session.currentNote.fret),10);
@@ -175,6 +207,16 @@ const startHold=async(point,mode='bars')=>{
   await touch.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[point]});
   await page.waitForFunction(mode=>mode==='notes'?session.noteRange:session.anchor?.wholeBars,mode);
 };
+// A one-note range lists its outbound H/P even when its destination is outside
+// the range. Removing that displayed row must actually remove the marking.
+await startHold(await barPoint(0,0,2),'notes');
+await touch.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+await activateTool(page.locator('#appliedTechniques'),'tap');
+await page.locator('[data-applied="note:isHammerPullOrigin"]').getByRole('button',{name:'取消',exact:true}).tap();
+assert.equal(await page.locator('[data-applied="note:isHammerPullOrigin"]').count(),0);
+assert.equal(await page.evaluate(()=>session.currentNote.effects.isHammerPullOrigin),undefined);
+await page.locator('#panelClose').tap();await page.locator('#undo').tap();
+await target(0,1,2).tap();
 // Drag backwards over three printed frets; the simultaneous fourth-string note stays out.
 await touch.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[await barPoint(0,3,2)]});
 await page.evaluate(()=>scoreEditor.drawTargets());
@@ -232,6 +274,18 @@ await page.locator('#scoreViewport').evaluate(e=>e.scrollTop=600);
 const scrolled=await page.locator('#scoreViewport').evaluate(e=>e.scrollTop);
 assert.ok(scrolled>40,'Touch scrolling remains available');await page.locator('#tab-note').click();
 assert.equal(await page.locator('#scoreViewport').evaluate(e=>e.scrollTop),scrolled,'Switching tools must not pull the page back to the edit cursor');
+// A musician can scroll elsewhere while the cursor remains on the previous
+// line. Adding, removing or undoing a technique must preserve that viewport.
+await page.locator('#techniques').tap();
+const palm=page.getByRole('button',{name:'掌根闷音 P.M.',exact:true});
+for(const action of [()=>activateTool(palm,'tap'),()=>activateTool(palm,'tap'),()=>page.locator('#undo').tap()]){
+  const selected=await page.evaluate(()=>[session.bar,session.beat,session.string]);
+  await action();
+  await page.waitForFunction(()=>scoreEditor.barRects.length===session.draft.bars.length);
+  assert.equal(await page.locator('#scoreViewport').evaluate(e=>e.scrollTop),scrolled,'Technique edits preserve the visible score position');
+  assert.deepEqual(await page.evaluate(()=>[session.bar,session.beat,session.string]),selected);
+}
+await page.locator('#undo').tap();await page.locator('#tab-note').tap();
 await page.locator('#shiftKey').click();assert.equal(await page.locator('#scoreViewport').evaluate(e=>e.scrollTop),scrolled,'Range mode does not move the page');await page.evaluate(()=>guitarReply({saved:true}));assert.equal(await page.locator('#scoreViewport').evaluate(e=>e.scrollTop),scrolled,'Saved reply does not move the page');await page.locator('#shiftKey').click();
 // Push from the centre with a real touch. Neutral, release and cancel stop repetition.
 await target(0,1,2).tap();
@@ -270,10 +324,12 @@ await page.locator('#editMode').click();await target(7,0,2).tap();assert.equal(a
 await capture(page,'editor-mini.png');
 
 await checkControls(page);
+await checkParameterSheet(page);
 await page.locator('#barChoice').selectOption('7');await page.waitForTimeout(100);
 const reached=await target(7,0,2).boundingBox();assert.ok(reached.y>100&&reached.y<480,'Bar navigation brings selection above floating controls');
 await page.evaluate(()=>{window.rotated=false;scoreEditor.api.renderFinished.on(()=>setTimeout(()=>window.rotated=true,100));});await page.setViewportSize({width:744,height:1133});await page.waitForFunction(()=>window.rotated);await page.waitForFunction(()=>{const r=document.querySelector('.scoreTarget[data-bar="7"][data-beat="0"][data-string="2"]')?.getBoundingClientRect();return r&&r.y>160&&r.y<680});assert.ok(await page.evaluate(()=>document.querySelector('#keypad').getBoundingClientRect().right<=innerWidth),'Portrait keypad stays on screen');await capture(page,'editor-portrait.png');
 await checkControls(page);
+await checkParameterSheet(page);
 await page.locator('#settings').click();
 const title=page.getByLabel('曲名',{exact:true});
 await title.focus();await title.press('Control+a');
@@ -306,11 +362,13 @@ await gpPage.addInitScript(()=>{window.messages=[];window.webkit={messageHandler
 await gpPage.goto(page.url());await gpPage.waitForFunction(()=>window.messages.some(m=>m.action==='ready'));
 await gpPage.evaluate(({fixture,schema})=>{
   const a=alphaTab,m=a.model;
-  const d={...fixture,bars:[{...GuitarEdit.bar(),beats:[8,8,11,8].map(f=>({...GuitarEdit.beat(),notes:[GuitarEdit.note(1,f)]}))}]};
+  const d={...fixture,bars:Array.from({length:12},()=>({...GuitarEdit.bar(),beats:[8,8,11,8].map(f=>({...GuitarEdit.beat(),notes:[GuitarEdit.note(1,f)]}))}))};
   const score=GuitarDraftCore.makeScore(a,d,schema),other=GuitarDraftCore.makeScore(a,d,schema).tracks[0];
   other.name='Bass reference';score.addTrack(other);
-  const v=new m.Voice();score.tracks[0].staves[0].bars[0].addVoice(v);
-  const b=new m.Beat();v.addBeat(b);b.duration=1;const n=new m.Note();n.string=4;n.fret=9;b.addNote(n);
+  for(const bar of score.tracks[0].staves[0].bars){
+    const v=new m.Voice();bar.addVoice(v);
+    const b=new m.Beat();v.addBeat(b);b.duration=1;const n=new m.Note();n.string=4;n.fret=9;b.addNote(n);
+  }
   score.finish(new a.Settings());
   const bytes=new a.exporter.Gp7Exporter().export(score,new a.Settings()),zip=fflate.unzipSync(bytes);
   zip['Content/keep.bin']=new Uint8Array([255,0,13,87,71]);
@@ -321,6 +379,16 @@ await gpPage.keyboard.press('Escape');
 await gpPage.waitForFunction(()=>messages.some(m=>m.action==='close'),{},{timeout:2000});
 await gpPage.evaluate(schema=>loadExistingGuitarGP(btoa(String.fromCharCode(...fixtureGP)),schema),schema);
 await gpPage.getByRole('button',{name:'Electric Guitar · 声部 1',exact:true}).tap();
+await gpPage.locator('.scoreTarget[data-bar="11"]').first().waitFor();
+await gpPage.locator('#techniques').tap();
+const gpScroll=await gpPage.locator('#scoreViewport').evaluate(el=>{el.scrollTop=400;return el.scrollTop;});
+assert.ok(gpScroll>50);
+for(let i=0;i<2;i++){
+  await activateTool(gpPage.getByRole('button',{name:'掌根闷音 P.M.',exact:true}),'tap');
+  await gpPage.waitForFunction(()=>scoreEditor.barRects.length===session.draft.bars.length);
+  assert.equal(await gpPage.locator('#scoreViewport').evaluate(el=>el.scrollTop),gpScroll,'Imported GP stays at the same scroll position');
+}
+await gpPage.locator('#scoreViewport').evaluate(el=>{el.scrollTop=0;});
 await gpPage.locator('#tab-beat').tap();
 await activateTool(gpPage.locator('#insertRestBefore'),'tap');
 await expectTimingLines(gpPage,[0]);
