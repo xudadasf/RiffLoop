@@ -33,7 +33,7 @@ struct ScoreWorkspaceUITestFixture: View {
                         context.cgContext.strokePath()
                     }
                     for letter in ["A", "B"] {
-                        let source = root.appendingPathComponent("UI删除\(letter)-\(id.uuidString.prefix(8)).png")
+                        let source = root.appendingPathComponent("UI删除\(letter)-照片-\(id.uuidString).png")
                         try image.pngData()!.write(to: source)
                         let copy = try await ScoreWorkspaceStore().importCopy(from: source)
                         if letter == "A" {

@@ -27,12 +27,13 @@ final class ScoreWorkspaceInteractionTests: XCTestCase {
 
     func testDeleteMaterialDoesNotNavigateAndOnlyRemovesConfirmedCopy() {
         let id = UUID()
-        let first = "UI删除A-\(id.uuidString.prefix(8)).png"
-        let second = "UI删除B-\(id.uuidString.prefix(8)).png"
+        let first = "UI删除A-照片-\(id.uuidString).png"
+        let second = "UI删除B-照片-\(id.uuidString).png"
         launch(id: id)
         let remove = app.buttons["workspace.delete.\(first)"]
         XCTAssertTrue(remove.waitForExistence(timeout: 10))
-        remove.tap()
+        XCTAssertGreaterThanOrEqual(remove.frame.height, 44)
+        remove.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.5)).tap()
         let confirm = app.alerts.buttons["删除"]
         XCTAssertTrue(confirm.waitForExistence(timeout: 5), "Delete must open confirmation, not the material editor")
         XCTAssertFalse(app.buttons["region.delete"].exists, "A delete tap must never activate the row's NavigationLink")
