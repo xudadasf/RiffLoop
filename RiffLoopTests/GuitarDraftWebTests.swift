@@ -224,30 +224,47 @@ final class GuitarDraftWebTests: XCTestCase {
             }
             let viewer = try XCTUnwrap(materialView)
             let doc = try XCTUnwrap(viewer.document)
+            XCTAssertTrue(viewer.superview === web)
+            XCTAssertLessThan(viewer.frame.height, web.bounds.height / 2)
+            let editingTop = try await eval("$('scoreViewport').getBoundingClientRect().top", web) as? Double
+            XCTAssertLessThanOrEqual(viewer.frame.maxY, try XCTUnwrap(editingTop) + 1)
             XCTAssertEqual(doc.pageCount, pdf ? 3 : 1)
             XCTAssertEqual(doc.index(for: try XCTUnwrap(viewer.currentPage)), pdf ? 1 : 0)
             if !pdf {
                 let cropWidth = try await eval("window.verifiedSourceImage.naturalWidth", web) as? Double
                 XCTAssertGreaterThan(try XCTUnwrap(viewer.currentPage).bounds(for: .cropBox).width, try XCTUnwrap(cropWidth) * 1.9)
             }
-            let fit = viewer.scaleFactor
-            viewer.scaleFactor = fit * 1.5
-            XCTAssertGreaterThan(viewer.scaleFactor, fit, "The complete source can be enlarged for cross-checking")
-            var responder: UIResponder? = viewer
-            while responder != nil && !(responder is UIViewController) { responder = responder?.next }
-            let nav = try XCTUnwrap((responder as? UIViewController)?.navigationItem)
-            func press(_ button: UIBarButtonItem?) throws {
-                let item = try XCTUnwrap(button)
-                XCTAssertTrue(item.isEnabled)
-                XCTAssertTrue(UIApplication.shared.sendAction(try XCTUnwrap(item.action), to: item.target, from: item, for: nil))
+            func waitFor(_ js: String) async throws {
+                let deadline = Date().addingTimeInterval(5)
+                while Date() < deadline {
+                    if try await eval(js, web) as? Bool == true { return }
+                    try await Task.sleep(for: .milliseconds(50))
+                }
+                XCTFail(js)
             }
+            let fit = viewer.scaleFactor
+            try await waitFor("!$('sourcePageFit').disabled")
+            _ = try await eval("$('sourcePageFit').click(); true", web)
+            try await waitFor("$('sourcePageFit').textContent === '整页适配'")
+            XCTAssertGreaterThan(viewer.scaleFactor, fit)
+            _ = try await eval("panel('更多设置'); true", web)
+            let hideDeadline = Date().addingTimeInterval(5)
+            while !viewer.isHidden && Date() < hideDeadline { try await Task.sleep(for: .milliseconds(50)) }
+            XCTAssertTrue(viewer.isHidden)
+            _ = try await eval("$('panelClose').click(); true", web)
+            let showDeadline = Date().addingTimeInterval(5)
+            while viewer.isHidden && Date() < showDeadline { try await Task.sleep(for: .milliseconds(50)) }
+            XCTAssertFalse(viewer.isHidden)
+            XCTAssertGreaterThan(viewer.scaleFactor, fit)
             if pdf {
-                try press(nav.rightBarButtonItems?.first { $0.accessibilityLabel == "下一页" })
+                _ = try await eval("$('sourcePageNext').click(); true", web)
+                try await waitFor("$('sourcePageLabel').textContent === '第 3 / 3 页'")
                 XCTAssertEqual(doc.index(for: try XCTUnwrap(viewer.currentPage)), 2)
-                try press(nav.rightBarButtonItems?.first { $0.accessibilityLabel == "上一页" })
+                _ = try await eval("render(); $('sourcePagePrev').click(); true", web)
+                try await waitFor("$('sourcePageLabel').textContent === '第 2 / 3 页'")
                 XCTAssertEqual(doc.index(for: try XCTUnwrap(viewer.currentPage)), 1)
             }
-            try press(nav.leftBarButtonItem)
+            _ = try await eval("$('sourcePage').click(); true", web)
             let closeDeadline = Date().addingTimeInterval(5)
             while originalPDF(in: host.view) != nil && Date() < closeDeadline { try await Task.sleep(for: .milliseconds(50)) }
             XCTAssertNil(originalPDF(in: host.view))
@@ -260,7 +277,7 @@ final class GuitarDraftWebTests: XCTestCase {
                 let errorDeadline = Date().addingTimeInterval(5)
                 var showsError = false
                 while Date() < errorDeadline && !showsError {
-                    showsError = (try await eval("$('status').textContent.startsWith('整页原谱无法显示')", web)) as? Bool == true
+                    showsError = (try await eval("$('sourcePageLabel').textContent.startsWith('整页原谱无法显示')", web)) as? Bool == true
                     if !showsError { try await Task.sleep(for: .milliseconds(50)) }
                 }
                 XCTAssertTrue(showsError)

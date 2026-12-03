@@ -37,8 +37,15 @@ struct ScoreWorkspaceUITestFixture: View {
                         try image.pngData()!.write(to: source)
                         let copy = try await ScoreWorkspaceStore().importCopy(from: source)
                         if letter == "A" {
-                            try await ScoreRegionsStore(source: copy).savePage(index: 0, rotation: 0,
-                                regions: [ScoreRegion(x: 0.05, y: 0.2, width: 0.9, height: 0.6)])
+                            let region = ScoreRegion(x: 0.05, y: 0.2, width: 0.9, height: 0.6)
+                            let regions = ScoreRegionsStore(source: copy)
+                            try await regions.savePage(index: 0, rotation: 0, regions: [region])
+                            if ProcessInfo.processInfo.environment["RIFFLOOP_SOURCE_GESTURE_TEST"] == "1" {
+                                let reference = GuitarSource(name: copy.lastPathComponent, digest: try await regions.materialDigest(),
+                                    page: 0, region: region, measureLine: .init(x1: 0.1, y1: 0.85, x2: 0.9, y2: 0.85))
+                                let beats = [16, 17, 18, 19].map { GuitarBeat(notes: [GuitarNote(string: 2, fret: $0)]) }
+                                _ = try await GuitarDraftStore().create(GuitarDraft(bars: [GuitarBar(beats: beats, source: reference)]))
+                            }
                         }
                     }
                     try Data().write(to: marker)

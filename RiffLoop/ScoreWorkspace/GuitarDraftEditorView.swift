@@ -26,19 +26,10 @@ struct GuitarDraftEditorView: View {
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var externalOpen: ScoreExternalOpenCoordinator
     @State private var confirmDiscard = false
-    @State private var originalPage: ScoreReferenceReader.OriginalPage?
 
     var body: some View {
-        GuitarDraftWebEditor(document: document, close: { dismiss() }, closeDirty: { confirmDiscard = true },
-                             showPage: { originalPage = $0 })
+        GuitarDraftWebEditor(document: document, close: { dismiss() }, closeDirty: { confirmDiscard = true })
             .ignoresSafeArea(.container, edges: .bottom)
-            .allowsHitTesting(originalPage == nil)
-            .accessibilityHidden(originalPage != nil)
-            .overlay {
-                if let originalPage {
-                    ScoreOriginalPageView(source: originalPage) { self.originalPage = nil }
-                }
-            }
             .navigationBarBackButtonHidden(true)
             .toolbar(.hidden, for: .navigationBar)
             .interactiveDismissDisabled()
@@ -52,9 +43,8 @@ private struct GuitarDraftWebEditor: UIViewRepresentable {
     let document: GuitarDraftDocument
     let close: () -> Void
     let closeDirty: () -> Void
-    let showPage: (ScoreReferenceReader.OriginalPage) -> Void
 
-    func makeCoordinator() -> Coordinator { Coordinator(document: document, close: close, closeDirty: closeDirty, showPage: showPage) }
+    func makeCoordinator() -> Coordinator { Coordinator(document: document, close: close, closeDirty: closeDirty) }
 
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
@@ -74,6 +64,7 @@ private struct GuitarDraftWebEditor: UIViewRepresentable {
     func updateUIView(_ web: WKWebView, context: Context) { }
     static func dismantleUIView(_ web: WKWebView, coordinator: Coordinator) {
         coordinator.cancelSource()
+        coordinator.closePage()
         web.configuration.userContentController.removeScriptMessageHandler(forName: "guitarEditor")
         web.evaluateJavaScript("window.disposeGuitarEditor?.()", completionHandler: nil)
         web.stopLoading()
@@ -85,7 +76,6 @@ private struct GuitarDraftWebEditor: UIViewRepresentable {
         var saved: GuitarDraft
         let close: () -> Void
         let closeDirty: () -> Void
-        let showPage: (ScoreReferenceReader.OriginalPage) -> Void
         private var originalGP: Data?
         private var publishedHash: String?
         private var referenceGPHash: String?
@@ -93,18 +83,20 @@ private struct GuitarDraftWebEditor: UIViewRepresentable {
         private let sourceReader = ScoreReferenceReader()
         private var sourceTask: Task<Void, Never>?
         private var pageTask: Task<Void, Never>?
+        private var pageToken: Int?
+        private var pageSource: GuitarSource?
+        private var pageView: ScoreOriginalPageView?
+        private var pageFrame: CGRect?
         private let interruption = AudioInterruptionRecovery()
         private var observers = Set<AnyCancellable>()
 
-        init(document: GuitarDraftDocument, close: @escaping () -> Void, closeDirty: @escaping () -> Void,
-             showPage: @escaping (ScoreReferenceReader.OriginalPage) -> Void) {
+        init(document: GuitarDraftDocument, close: @escaping () -> Void, closeDirty: @escaping () -> Void) {
             self.document = document
             self.saved = document.draft
             self.publishedHash = document.publishedHash
             self.referenceGPHash = document.referenceGPHash
             self.close = close
             self.closeDirty = closeDirty
-            self.showPage = showPage
             super.init()
             interruption.onBegan = { [weak self] in self?.pause(); return nil }
             interruption.onDisconnect = { [weak self] in self?.pause() }
@@ -158,20 +150,55 @@ private struct GuitarDraftWebEditor: UIViewRepresentable {
                 return
             }
             if action == "cancelSource" { cancelSource(); return }
-            if action == "sourcePage" {
+            if action == "closeSourcePage" { closePage(); return }
+            if action == "sourcePageSlot", let token = body["token"] as? Int, token == pageToken {
+                updatePageFrame(body["slot"], web: web)
+                return
+            }
+            if action == "sourcePageControl", let token = body["token"] as? Int, token == pageToken,
+               let command = body["command"] as? String {
+                pageView?.control(command)
+                return
+            }
+            if action == "sourcePage", let token = body["token"] as? Int {
                 pageTask?.cancel()
+                pageToken = token
+                do {
+                    let source = try checkedSource(body["source"])
+                    if let previous = pageSource, previous.name == source.name && previous.digest == source.digest,
+                       let view = pageView {
+                        updatePageFrame(body["slot"], web: web)
+                        view.follow(page: source.page)
+                        return
+                    }
+                    pageView?.onState = nil
+                    pageView?.removeFromSuperview(); pageView = nil
+                    pageSource = source
+                } catch {
+                    closePage()
+                    sendPage(["token": token, "error": "整页原谱无法显示：\(error.localizedDescription)"])
+                    return
+                }
+                updatePageFrame(body["slot"], web: web)
+                guard let source = pageSource else { return }
                 pageTask = Task { [weak self] in
                     guard let self else { return }
                     do {
-                        let source = try checkedSource(body["source"])
                         let page = try await sourceReader.originalPage(for: source)
                         try Task.checkCancellation()
-                        web.endEditing(true)
-                        showPage(page)
+                        guard pageToken == token else { return }
+                        let viewer = ScoreOriginalPageView(source: page)
+                        viewer.onState = { [weak self] page, count, enlarged in
+                            guard let self, let token = self.pageToken else { return }
+                            self.sendPage(["token": token, "page": page, "count": count, "enlarged": enlarged])
+                        }
+                        viewer.isHidden = pageFrame == nil
+                        viewer.frame = pageFrame ?? .zero
+                        pageView = viewer
+                        web.addSubview(viewer)
                     } catch {
-                        if !Task.isCancelled,
-                           let message = try? JSONEncoder().encode("整页原谱无法显示：\(error.localizedDescription)") {
-                            web.evaluateJavaScript("status(\(String(decoding: message, as: UTF8.self)))", completionHandler: nil)
+                        if !Task.isCancelled && pageToken == token {
+                            sendPage(["token": token, "error": "整页原谱无法显示：\(error.localizedDescription)"])
                         }
                     }
                 }
@@ -249,7 +276,31 @@ private struct GuitarDraftWebEditor: UIViewRepresentable {
 
         func cancelSource() {
             sourceTask?.cancel(); sourceTask = nil
+        }
+
+        func closePage() {
             pageTask?.cancel(); pageTask = nil
+            pageView?.onState = nil
+            pageView?.removeFromSuperview(); pageView = nil
+            pageToken = nil; pageSource = nil; pageFrame = nil
+        }
+
+        private func updatePageFrame(_ slot: Any?, web: WKWebView) {
+            pageFrame = nil
+            if let slot = slot as? [String: Double], let x = slot["x"], let y = slot["y"],
+               let width = slot["width"], let height = slot["height"], let viewportWidth = slot["viewportWidth"],
+               [x, y, width, height, viewportWidth].allSatisfy(\.isFinite), min(width, height, viewportWidth) > 0 {
+                let scale = web.bounds.width / viewportWidth
+                let frame = CGRect(x: x * scale, y: y * scale, width: width * scale, height: height * scale).intersection(web.bounds)
+                if !frame.isEmpty { pageFrame = frame }
+            }
+            if let frame = pageFrame { pageView?.frame = frame }
+            pageView?.isHidden = pageFrame == nil
+        }
+
+        private func sendPage(_ values: [String: Any]) {
+            guard let data = try? JSONSerialization.data(withJSONObject: values) else { return }
+            web?.evaluateJavaScript("window.guitarWholePageReply(\(String(decoding: data, as: UTF8.self)))", completionHandler: nil)
         }
 
         private func sendSource(_ values: [String: Any]) {
@@ -261,6 +312,10 @@ private struct GuitarDraftWebEditor: UIViewRepresentable {
         private func reply(_ values: [String: Any]) {
             guard let data = try? JSONSerialization.data(withJSONObject: values) else { return }
             web?.evaluateJavaScript("guitarReply(JSON.parse(new TextDecoder().decode(Uint8Array.from(atob('\(data.base64EncodedString())'),c=>c.charCodeAt(0)))))", completionHandler: nil)
+        }
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            cancelSource()
+            closePage()
         }
         func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
             // The editor has no remote pages or script sources.

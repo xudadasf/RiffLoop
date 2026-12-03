@@ -100,9 +100,9 @@ function render(reveal=false){if(!session)return;session.clamp();const d=session
   const beatCount=Number((actual/960).toFixed(3));
   $('timing').textContent=expected===null?`自由拍 · ${beatCount} 拍`:
     `${bar.numerator??d.numerator}/${bar.denominator??d.denominator} · ${beatCount} / ${Number((expected/960).toFixed(3))} 拍${mismatch?' · 时值未齐':''}`;
-  $('sourcePage').disabled=!pageSource();
+  $('sourcePage').disabled=!wholePage&&!pageSource();
   $('source').disabled=$('sourcePage').disabled&&!reference.open;
-  reference.follow(currentSource());
+  followReference();
   status('');
   refreshTools();
   surface.update(d,session,schema,reveal);if(!playing)surface.seekSelection();
@@ -117,7 +117,7 @@ function noteRangeLabel(){return `已选 ${session.targets('note').length} 个�
 function previewRange(first,last){
   if(typeof first==='number')session.selectBars(first,last);
   else session.selectNotes(first,last);
-  reference.follow(currentSource());
+  followReference();
   surface.paintBarRange();
   surface.paintNoteRange();
   $('selection').textContent=session.noteRange?noteRangeLabel():barRangeLabel();
@@ -207,15 +207,73 @@ $('exportGP').onclick=exportDraft;
 $('prev').onclick=()=>perform(()=>{session.clearSelection();session.bar--;session.beat=0;});$('next').onclick=()=>perform(()=>{session.clearSelection();session.bar++;session.beat=0;});$('barChoice').onchange=e=>perform(()=>{session.clearSelection();session.bar=Number(e.target.value);session.beat=0;});
 function toggleReference(open){
   if(!session)return;
+  if(!open&&wholePage)setWholePage(false,false);
   reference.setOpen(open,currentSource());
   $('source').disabled=!pageSource()&&!open;
   if(open)requestAnimationFrame(()=>surface?.revealSelection());
 }
 $('source').onclick=()=>toggleReference(!reference.open);
-$('sourcePage').onclick=()=>{
-  const source=pageSource();
-  if(source){surface.pause();send('sourcePage',{source});}
+let wholePage=false,pageToken=0,pageAnchor,lastSlot,pageFailed=false;
+function pageSlot(){
+  if(!wholePage || document.hidden || $('panel').open || document.body.inert)return null;
+  const r=$('sourcePageSlot').getBoundingClientRect(),v=window.visualViewport;
+  if(!r.width||!r.height)return null;
+  return {x:r.x-(v?.offsetLeft||0),y:r.y-(v?.offsetTop||0),width:r.width,height:r.height,viewportWidth:v?.width||innerWidth};
+}
+function updatePageSlot(){
+  if(!wholePage)return;
+  const slot=pageSlot(),key=JSON.stringify(slot);
+  if(lastSlot===key)return;
+  lastSlot=key;send('sourcePageSlot',{token:pageToken,slot});
+}
+function followReference(){
+  if(!wholePage){reference.follow(currentSource());return;}
+  const source=pageSource(),key=source?JSON.stringify([source.name,source.digest,source.page]):null;
+  if(key===pageAnchor)return; // Manual paging and panning survive edits on the same source page.
+  pageAnchor=key;
+  const token=++pageToken;
+  pageFailed=false;
+  $('sourcePaging').hidden=true;$('sourcePageFit').disabled=true;
+  $('sourcePageFit').textContent='放大';$('sourcePageFit').setAttribute('aria-label','放大原谱至适宽');
+  $('sourcePageLabel').textContent=source?'正在读取第 '+(source.page+1)+' 页…':'此曲谱没有对应原图';
+  if(!source){send('closeSourcePage');return;}
+  const slot=pageSlot();
+  lastSlot=JSON.stringify(slot);
+  send('sourcePage',{token,source,slot});
+}
+function setWholePage(enabled,follow=true){
+  wholePage=enabled;pageAnchor=undefined;lastSlot=undefined;
+  $('reference').classList.toggle('wholePage',enabled);
+  $('sourcePage').textContent=enabled?'局部':'整页';
+  $('sourcePage').setAttribute('aria-label',enabled?'查看当前识别框':'查看整页原谱');
+  if(!enabled)send('closeSourcePage');
+  if(follow)followReference();
+}
+$('sourcePage').onclick=()=>{if(wholePage||pageSource())setWholePage(!wholePage);};
+for(const [id,command] of [['sourcePageFit','fit'],['sourcePagePrev','prev'],['sourcePageNext','next']]){
+  $(id).onclick=()=>{
+    if(command==='fit'&&pageFailed){pageAnchor=undefined;followReference();}
+    else send('sourcePageControl',{token:pageToken,command});
+  };
+}
+window.guitarWholePageReply=({token,page,count,enlarged,error})=>{
+  if(!wholePage||token!==pageToken)return;
+  $('sourcePageLabel').textContent=error||`第 ${page+1} / ${count} 页`;
+  $('sourcePaging').hidden=!!error||count<=1;
+  $('sourcePagePrev').disabled=page===0;
+  $('sourcePageNext').disabled=page+1>=count;
+  pageFailed=!!error;
+  $('sourcePageFit').disabled=false;
+  $('sourcePageFit').textContent=error?'重试':enlarged?'整页适配':'放大';
+  $('sourcePageFit').setAttribute('aria-label',error?'重试读取整页原谱':enlarged?'整页适配':'放大原谱至适宽');
 };
+new ResizeObserver(updatePageSlot).observe($('sourcePageSlot'));
+const pageVisibility=new MutationObserver(updatePageSlot);
+pageVisibility.observe($('panel'),{attributes:true,attributeFilter:['open']});
+pageVisibility.observe(document.body,{attributes:true,attributeFilter:['class','inert']});
+document.addEventListener('visibilitychange',updatePageSlot);
+window.visualViewport?.addEventListener('resize',updatePageSlot);
+window.visualViewport?.addEventListener('scroll',updatePageSlot);
 $('preview').onclick=()=>{document.body.classList.toggle('reading');$('preview').textContent=document.body.classList.contains('reading')?'编辑':'阅读';surface.api.render();};
 $('play').onclick=()=>{if(playing)surface.pause();else{send('activateAudio');surface.play();}};$('stop').onclick=()=>surface.stop();
 $('loop').onclick=()=>{const enabled=$('loop').getAttribute('aria-pressed')!=='true';$('loop').setAttribute('aria-pressed',String(enabled));surface.loop(enabled);};

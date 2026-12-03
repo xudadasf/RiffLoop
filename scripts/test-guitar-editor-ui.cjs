@@ -151,12 +151,39 @@ await reviewPage.locator('#next').click();
 assert.equal(await reviewPage.locator('#sourceLabel').textContent(),'此小节没有对应原图');
 assert.ok(await reviewPage.locator('#sourcePage').isEnabled());
 const untouched=await reviewPage.evaluate(()=>[session.bar,session.beat,session.string,session.revision,$('scoreViewport').scrollTop]);
+const localHeight=await reviewPage.locator('#reference').evaluate(el=>el.offsetHeight);
 await reviewPage.locator('#sourcePage').tap();
-assert.equal(await reviewPage.evaluate(()=>requests.at(-1).action),'sourcePage');
-assert.equal(await reviewPage.evaluate(()=>requests.at(-1).source.page),1,'An unmatched bar may open the nearest original page for review without inventing a bar marker');
+const fullRequest=await reviewPage.evaluate(()=>requests.findLast(m=>m.action==='sourcePage'));
+assert.equal(fullRequest.source.page,1,'An unmatched bar may open the nearest original page for review without inventing a bar marker');
+assert.equal(await reviewPage.locator('#reference').evaluate(el=>el.offsetHeight),localHeight);
+assert.ok(fullRequest.slot.height>100 && fullRequest.slot.height<localHeight);
+await reviewPage.evaluate(token=>guitarWholePageReply({token,page:1,count:3,enlarged:false}),fullRequest.token);
+await reviewPage.locator('#sourcePageNext').tap();
+assert.equal(await reviewPage.evaluate(()=>requests.at(-1).command),'next');
+await reviewPage.evaluate(token=>{guitarWholePageReply({token,page:2,count:3,enlarged:true});render();},fullRequest.token);
+assert.equal(await reviewPage.locator('#sourcePageLabel').textContent(),'第 3 / 3 页','Manual browsing survives an editor refresh on the same source page');
+assert.equal(await reviewPage.locator('#sourcePageFit').textContent(),'整页适配');
+await reviewPage.locator('#settings').tap();
+await reviewPage.waitForFunction(()=>requests.findLast(m=>m.action==='sourcePageSlot')?.slot===null);
+await reviewPage.locator('#panelClose').tap();
+await reviewPage.waitForFunction(()=>!!requests.findLast(m=>m.action==='sourcePageSlot')?.slot?.width);
 assert.deepEqual(await reviewPage.evaluate(()=>[session.bar,session.beat,session.string,session.revision,$('scoreViewport').scrollTop]),untouched);
+for(const dimensions of [{width:1133,height:744},{width:744,height:1133}]){
+  await reviewPage.setViewportSize(dimensions);
+  const inside=await reviewPage.evaluate(()=>{
+    const r=$('reference').getBoundingClientRect(),slot=$('sourcePageSlot').getBoundingClientRect(),score=$('scoreViewport').getBoundingClientRect();
+    return {height:r.height,inside:slot.x>=r.x&&slot.right<=r.right&&slot.y>=r.y&&slot.bottom<=r.bottom&&r.bottom<=score.top+1};
+  });
+  assert.ok(inside.inside&&inside.height<dimensions.height*.3);
+}
+await reviewPage.locator('#barChoice').selectOption('0');
+const firstPage=await reviewPage.evaluate(()=>requests.findLast(m=>m.action==='sourcePage'));
+assert.equal(firstPage.source.page,0);
+await reviewPage.evaluate(token=>guitarWholePageReply({token,page:2,count:3}),fullRequest.token);
+assert.ok((await reviewPage.locator('#sourcePageLabel').textContent()).includes('读取第 1 页'),'Out-of-order old page cannot take over the slot');
 await reviewPage.locator('#source').click();
 assert.equal(await reviewPage.locator('#reference').isVisible(),false);
+assert.equal(await reviewPage.evaluate(()=>requests.some(m=>m.action==='closeSourcePage')),true);
 await reviewPage.evaluate(()=>{
   session.change(d=>{d.bars=[3,5,4].map(count=>({...GuitarEdit.bar(),beats:Array.from({length:count},
     ()=>({...GuitarEdit.beat(),notes:[GuitarEdit.note(2,8)]}))}));});
@@ -441,8 +468,7 @@ await gpPage.locator('.scoreTarget[data-bar="11"]').first().waitFor();
 await gpPage.locator('#source').tap();
 assert.equal(await gpPage.locator('#sourceLabel').textContent(),'此小节没有对应原图');
 await gpPage.locator('#sourcePage').tap();
-assert.equal(await gpPage.evaluate(()=>messages.at(-1).action),'sourcePage');
-assert.equal(await gpPage.evaluate(()=>messages.at(-1).source.region.id),'one');
+assert.equal(await gpPage.evaluate(()=>messages.findLast(m=>m.action==='sourcePage').source.region.id),'one');
 await gpPage.locator('#source').tap();
 await gpPage.locator('#techniques').tap();
 const gpScroll=await gpPage.locator('#scoreViewport').evaluate(el=>{el.scrollTop=400;return el.scrollTop;});

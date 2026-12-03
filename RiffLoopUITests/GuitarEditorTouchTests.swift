@@ -1,6 +1,58 @@
 import XCTest
 
 final class GuitarEditorTouchTests: XCTestCase {
+    func testOriginalPageGesturesKeepScoreEditableAndSavedProgressReopens() throws {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let app = XCUIApplication(), id = UUID()
+        app.launchEnvironment["RIFFLOOP_WORKSPACE_UI_TEST_CASE"] = id.uuidString
+        app.launchEnvironment["RIFFLOOP_SOURCE_GESTURE_TEST"] = "1"
+        app.launch()
+        let material = app.buttons["workspace.open.UI删除A-照片-\(id.uuidString).png"]
+        XCTAssertTrue(material.waitForExistence(timeout: 20))
+        material.tap()
+        let web = app.webViews
+        let fret = web.staticTexts["17"].firstMatch
+        XCTAssertTrue(fret.waitForExistence(timeout: 25))
+        let original = web.descendants(matching: .any).matching(identifier: "原图").firstMatch
+        original.tap()
+        XCTAssertTrue(web.staticTexts["第 1 页 · 识别框 1"].firstMatch.waitForExistence(timeout: 10))
+        let baseline = fret.frame
+        web.descendants(matching: .any).matching(identifier: "查看整页原谱").firstMatch.tap()
+        let page = app.descendants(matching: .any).matching(identifier: "score.original.page").firstMatch
+        XCTAssertTrue(page.waitForExistence(timeout: 10))
+        XCTAssertTrue(fret.exists)
+        XCTAssertLessThan(page.frame.maxY, baseline.minY, "Only the reference strip should receive original-page gestures")
+        func pixels() throws -> Data {
+            let bitmap = try XCTUnwrap(page.screenshot().image.cgImage)
+            return try XCTUnwrap(bitmap.dataProvider?.data) as Data
+        }
+        page.pinch(withScale: 2.5, velocity: 1.5)
+        XCTAssertTrue(web.buttons["整页适配"].firstMatch.waitForExistence(timeout: 5), "PDFKit must report the user's pinch")
+        let zoomed = try pixels()
+        let center = CGVector(dx: 0.5, dy: 0.5)
+        page.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.75)).press(forDuration: 0.08,
+            thenDragTo: page.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25)))
+        XCTAssertFalse(zoomed == (try pixels()), "Dragging the enlarged reference must move its content")
+        XCTAssertEqual(fret.frame.midX, baseline.midX, accuracy: 2)
+        XCTAssertEqual(fret.frame.midY, baseline.midY, accuracy: 2, "Panning the original must not scroll the score")
+        fret.coordinate(withNormalizedOffset: center).tap()
+        let position = web.staticTexts["第 2 拍位 · 第 2 弦"].firstMatch
+        XCTAssertTrue(position.waitForExistence(timeout: 5))
+        web.buttons["2"].firstMatch.tap()
+        web.buttons["5"].firstMatch.tap()
+        XCTAssertTrue(page.exists, "An edit on the same page must keep the original open")
+        web.buttons["保存进度"].firstMatch.tap()
+        XCTAssertTrue(web.buttons["已保存"].firstMatch.waitForExistence(timeout: 10))
+        web.buttons["返回"].firstMatch.tap()
+        XCTAssertTrue(material.waitForExistence(timeout: 10))
+        XCTAssertFalse(app.alerts.firstMatch.exists)
+        material.tap()
+        XCTAssertTrue(position.waitForExistence(timeout: 25))
+        XCTAssertTrue(web.staticTexts["25"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertFalse(fret.exists)
+    }
+
     func testTechniqueSearchWithIPadKeyboardAppliesAnUndoableEdit() {
         continueAfterFailure = false
         XCUIDevice.shared.orientation = .landscapeLeft

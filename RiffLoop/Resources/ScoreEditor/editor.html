@@ -4,7 +4,9 @@
 <header class="glass"><button id="close">返回</button><button id="undo">撤销</button><button id="redo">重做</button><button id="save" class="primary">保存</button><button id="exportGP" hidden>导出 GP</button></header>
 <div class="documentTools glass"><button id="source" aria-pressed="false" aria-controls="reference">原图</button><button id="settings">曲谱设置</button><button id="preview">阅读</button><button id="zoomOut" aria-label="缩小谱面">缩小</button><button id="zoomIn" aria-label="放大谱面">放大</button></div>
 <aside class="sidebar"><strong>TAB</strong><button id="selectMode" aria-pressed="false">选择</button><button id="editMode" aria-pressed="true">编辑</button><button id="bars">小节</button><button id="copyBeat">复制</button><button id="pasteBeat">粘贴</button><button id="review">已核对</button><button id="keypadToggle">键盘</button></aside>
-<section id="reference" hidden><span id="sourceLabel" role="status"></span><button id="sourcePage" aria-label="查看整页原谱">整页</button>
+<section id="reference" hidden><span id="sourceLabel" role="status"></span><span id="sourcePageLabel" role="status"></span>
+<div class="sourceTools"><button id="sourcePage" aria-label="查看整页原谱">整页</button><button id="sourcePageFit" aria-label="放大原谱至适宽">放大</button><div id="sourcePaging" hidden><button id="sourcePagePrev" aria-label="上一页原谱">‹</button><button id="sourcePageNext" aria-label="下一页原谱">›</button></div></div>
+<div id="sourcePageSlot"></div>
 <div id="sourcePlot"><div id="sourceFigure" role="img" aria-label="当前识别区域的原谱" hidden>
 <div class="sourcePictureWrap"><svg id="sourcePicture" aria-hidden="true"><image id="sourceImage" width="100%" height="100%"/></svg><span id="sourceRowMark" aria-hidden="true" hidden></span></div>
 <svg id="sourceRail" aria-hidden="true" preserveAspectRatio="none"><line id="sourceMeasure" y1="3.5" y2="3.5" stroke="#d52230" stroke-width="3" vector-effect="non-scaling-stroke"/></svg>
