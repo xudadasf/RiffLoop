@@ -227,6 +227,9 @@ final class GuitarDraftWebTests: XCTestCase {
                 const viewportForReview=$('scoreViewport');
                 const scrollRange=viewportForReview.scrollHeight-viewportForReview.clientHeight;
                 viewportForReview.scrollTop=Math.round(scrollRange*(viewportForReview.scrollTop<scrollRange/2 ? 0.75 : 0.25));
+                window.reviewGeometry=()=>JSON.stringify([innerHeight,visualViewport.height,$('reference').getBoundingClientRect().bottom,
+                  $('scoreViewport').getBoundingClientRect().top,document.querySelector('.rightDock').getBoundingClientRect().bottom]);
+                window.localReviewGeometry=reviewGeometry();
                 window.sourceReviewState()
                 """, web)
             XCTAssertTrue((before as? String)?.hasPrefix("[true,") == true)
@@ -243,10 +246,10 @@ final class GuitarDraftWebTests: XCTestCase {
             }
             let viewer = try XCTUnwrap(materialView)
             let doc = try XCTUnwrap(viewer.document)
-            XCTAssertTrue(viewer.superview === web)
+            XCTAssertTrue(viewer.superview === web.superview)
             XCTAssertLessThan(viewer.frame.height, web.bounds.height / 2)
             let editingTop = try await eval("$('scoreViewport').getBoundingClientRect().top", web) as? Double
-            XCTAssertLessThanOrEqual(viewer.frame.maxY, try XCTUnwrap(editingTop) + 1)
+            XCTAssertLessThanOrEqual(viewer.convert(viewer.bounds, to: web).maxY, try XCTUnwrap(editingTop) + 1)
             XCTAssertEqual(doc.pageCount, pdf ? 3 : 1)
             XCTAssertEqual(doc.index(for: try XCTUnwrap(viewer.currentPage)), pdf ? 1 : 0)
             if !pdf {
@@ -258,6 +261,8 @@ final class GuitarDraftWebTests: XCTestCase {
             _ = try await eval("$('sourcePageFit').click(); true", web)
             try await waitFor("$('sourcePageFit').textContent === '整页适配'")
             XCTAssertGreaterThan(viewer.scaleFactor, fit)
+            let sameViewport = try await eval("reviewGeometry() === localReviewGeometry", web)
+            XCTAssertEqual(sameViewport as? Bool, true, "Opening and zooming the original must keep the editor viewport, score and bottom controls fixed")
             _ = try await eval("panel('更多设置'); true", web)
             let hideDeadline = Date().addingTimeInterval(5)
             while !viewer.isHidden && Date() < hideDeadline { try await Task.sleep(for: .milliseconds(50)) }
@@ -282,6 +287,8 @@ final class GuitarDraftWebTests: XCTestCase {
             XCTAssertTrue(findWeb(host.view) === web)
             let after = try await eval("window.sourceReviewState()", web)
             XCTAssertEqual(after as? String, before as? String)
+            let restoredViewport = try await eval("reviewGeometry() === localReviewGeometry", web)
+            XCTAssertEqual(restoredViewport as? Bool, true)
             if !pdf, let importedImage {
                 try FileManager.default.removeItem(at: importedImage)
                 _ = try await eval("document.getElementById('sourcePage').click(); true", web)

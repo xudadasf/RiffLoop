@@ -98,10 +98,11 @@ async function capture(page,name){
     // Observed iOS trace (6ab76b5): two touches coalesce into one mouse-like
     // click(detail=2), followed by dblclick, with no first click. Keep this
     // replay in addition to the real touchscreen and native iOS tests.
-    for(const ending of ['pointer-only','click','dblclick','pan','cancel']){
+    for(const ending of ['pointer-only','click','dblclick','touchend-first','pan','cancel']){
       await tap(page,note(0));await hiddenHelp(page);
       before=await snapshot(page);
-      await palm.evaluate((button,ending)=>{
+      const blockedZoom=await palm.evaluate((button,ending)=>{
+        const prevented=[];
         const r=button.getBoundingClientRect();
         const event={bubbles:true,cancelable:true,detail:2,clientX:r.left+r.width/2,clientY:r.top+r.height/2};
         for(const id of [7101,7102]){
@@ -118,15 +119,19 @@ async function capture(page,name){
             button.dispatchEvent(new TouchEvent('touchcancel',{bubbles:true,cancelable:true,touches:[],targetTouches:[],changedTouches:[touch]}));
             continue;
           }
-          button.dispatchEvent(new PointerEvent('pointerup',pointer));
-          if(ending!=='pointer-only')button.dispatchEvent(new TouchEvent('touchend',{bubbles:true,cancelable:true,touches:[],targetTouches:[],changedTouches:[touch]}));
+          if(ending!=='touchend-first')button.dispatchEvent(new PointerEvent('pointerup',pointer));
+          if(ending!=='pointer-only')prevented.push(!button.dispatchEvent(new TouchEvent('touchend',{bubbles:true,cancelable:true,touches:[],targetTouches:[],changedTouches:[touch]})));
+          if(ending==='touchend-first')button.dispatchEvent(new PointerEvent('pointerup',pointer));
         }
         if(['click','pan','cancel'].includes(ending))button.dispatchEvent(new PointerEvent('click',{...event,pointerType:'mouse',pointerId:1}));
         if(ending!=='pointer-only')button.dispatchEvent(new MouseEvent('dblclick',event));
+        return prevented;
       },ending);
       await page.waitForTimeout(420);
       const after=await snapshot(page);
-      const valid=['pointer-only','click','dblclick'].includes(ending);
+      const valid=['pointer-only','click','dblclick','touchend-first'].includes(ending);
+      if(valid&&ending!=='pointer-only')assert.deepEqual(blockedZoom,[false,true],'Only the completed second tap consumes WebKit smart zoom');
+      if(!valid)assert.ok(blockedZoom.every(value=>!value),'A drag or cancellation keeps native scrolling');
       assert.deepEqual({visible:await page.locator('#toolHelp').isVisible(),
         label:await page.locator('#toolHelp').textContent(),
         changed:after.draft!==before.draft,addedUndo:after.undo-before.undo},

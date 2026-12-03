@@ -18,6 +18,14 @@ final class GuitarEditorTouchTests: XCTestCase {
         original.tap()
         XCTAssertTrue(web.staticTexts["第 1 页 · 识别框 1"].firstMatch.waitForExistence(timeout: 10))
         let baseline = fret.frame
+        let keypad = web.buttons["5"].firstMatch
+        let keypadY = keypad.frame.midY
+        func assertEditingLayout(_ action: String, file: StaticString = #filePath, line: UInt = #line) {
+            let current = fret.frame
+            XCTAssertEqual(current.midX, baseline.midX, accuracy: 2, action, file: file, line: line)
+            XCTAssertEqual(current.midY, baseline.midY, accuracy: 2, action, file: file, line: line)
+            XCTAssertEqual(keypad.frame.midY, keypadY, accuracy: 2, action, file: file, line: line)
+        }
         web.descendants(matching: .any).matching(identifier: "查看整页原谱").firstMatch.tap()
         let page = app.descendants(matching: .any).matching(identifier: "score.original.page").firstMatch
         XCTAssertTrue(page.waitForExistence(timeout: 10))
@@ -25,6 +33,7 @@ final class GuitarEditorTouchTests: XCTestCase {
         let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: fit)
         XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 10), .completed)
         XCTAssertTrue(fret.exists)
+        assertEditingLayout("Switching from the crop to the full original must keep the score and controls in place")
         XCTAssertLessThan(page.frame.maxY, baseline.minY, "Only the reference strip should receive original-page gestures")
         func pixels() throws -> Data {
             let bitmap = try XCTUnwrap(page.screenshot().image.cgImage)
@@ -32,13 +41,18 @@ final class GuitarEditorTouchTests: XCTestCase {
         }
         page.pinch(withScale: 2.5, velocity: 1.5)
         XCTAssertTrue(web.buttons["整页适配"].firstMatch.waitForExistence(timeout: 5), "PDFKit must report the user's pinch")
+        assertEditingLayout("Pinching the original must not move the score or controls")
         let zoomed = try pixels()
         let center = CGVector(dx: 0.5, dy: 0.5)
         page.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.75)).press(forDuration: 0.08,
             thenDragTo: page.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25)))
         XCTAssertFalse(zoomed == (try pixels()), "Dragging the enlarged reference must move its content")
-        XCTAssertEqual(fret.frame.midX, baseline.midX, accuracy: 2)
-        XCTAssertEqual(fret.frame.midY, baseline.midY, accuracy: 2, "Panning the original must not scroll the score")
+        assertEditingLayout("Panning the original must not move the score or controls")
+        web.descendants(matching: .any).matching(identifier: "查看当前识别框").firstMatch.tap()
+        XCTAssertTrue(page.waitForNonExistence(timeout: 5))
+        assertEditingLayout("Returning to the reference crop must preserve the editing layout")
+        web.descendants(matching: .any).matching(identifier: "查看整页原谱").firstMatch.tap()
+        XCTAssertTrue(page.waitForExistence(timeout: 5))
         fret.coordinate(withNormalizedOffset: center).tap()
         let position = web.staticTexts["第 2 拍位 · 第 2 弦"].firstMatch
         XCTAssertTrue(position.waitForExistence(timeout: 5))
@@ -113,9 +127,12 @@ final class GuitarEditorTouchTests: XCTestCase {
         let palmMute = web.switches["掌根闷音 P.M."].firstMatch
         XCTAssertTrue(palmMute.waitForExistence(timeout: 5))
         XCTAssertTrue(palmMute.isEnabled)
+        let symbolWidth = palmMute.frame.width
         palmMute.doubleTap()
         let name = web.staticTexts["掌根闷音 P.M."].firstMatch
         XCTAssertTrue(name.waitForExistence(timeout: 5))
+        XCTAssertEqual(palmMute.frame.width, symbolWidth, accuracy: 1, "Showing a technique name must not zoom the editor")
+        XCTAssertTrue(web.buttons["返回"].firstMatch.isHittable, "The header stays inside the visible page")
         XCTAssertFalse(undo.isEnabled, "Asking for the symbol name must not edit the score")
         let image = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         image.name = "Technique-double-tap-mini"

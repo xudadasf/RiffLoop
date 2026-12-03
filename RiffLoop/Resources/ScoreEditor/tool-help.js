@@ -20,16 +20,29 @@ class GuitarToolHelp {
       const touch=this.touchRun;
       if(touch?.id===e.pointerId&&Math.hypot(e.clientX-touch.x,e.clientY-touch.y)>8)this.touchRun=null;
     },{capture:true,passive:true});
+    const finishTap=(touch,x,y,time)=>{
+      this.touchRun=null;
+      if(Math.hypot(x-touch.x,y-touch.y)>8||time-touch.started>300)return;
+      // WKWebView can omit both compatibility clicks. Finish touch help here.
+      if(touch.previousAt!=null&&time-touch.previousAt<=300){
+        this.cancel();this.consumedTouch=touch.button;this.show(touch.button);
+      }else this.touchRun={button:touch.button,id:null,at:time};
+    };
     window.addEventListener('pointerup',e=>{
       const touch=this.touchRun;
-      if(touch?.id!==e.pointerId)return;
-      this.touchRun=null;
-      if(Math.hypot(e.clientX-touch.x,e.clientY-touch.y)>8||e.timeStamp-touch.started>300)return;
-      // WKWebView can omit both compatibility clicks. Finish touch help here.
-      if(touch.previousAt!=null&&e.timeStamp-touch.previousAt<=300){
-        this.cancel();this.consumedTouch=touch.button;this.show(touch.button);
-      }else this.touchRun={button:touch.button,id:null,at:e.timeStamp};
+      if(touch?.id===e.pointerId)finishTap(touch,e.clientX,e.clientY,e.timeStamp);
     },{capture:true,passive:true});
+    strip.addEventListener('touchend',e=>{
+      const button=e.target.closest('button'),touch=this.touchRun;
+      if(!button||e.touches.length||e.changedTouches.length!==1)return;
+      if(touch?.id!=null&&touch.button===button){
+        const point=e.changedTouches[0];
+        finishTap(touch,point.clientX,point.clientY,e.timeStamp);
+      }
+      // Cancelling dblclick is too late for iPad's page zoom. The first tap,
+      // swipes and pinches still use the browser's ordinary touch handling.
+      if(e.cancelable&&this.consumedTouch===button)e.preventDefault();
+    },{passive:false});
     window.addEventListener('pointercancel',()=>{this.touchRun=null;},{capture:true,passive:true});
     document.addEventListener('keydown',()=>{this.touchRun=null;this.consumedTouch=null;this.touchClick=false;this.flush();this.hide();},true);
     // Includes programmatic/VoiceOver activation, which has no pointerdown.

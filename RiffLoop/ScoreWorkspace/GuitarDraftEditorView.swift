@@ -29,7 +29,6 @@ struct GuitarDraftEditorView: View {
 
     var body: some View {
         GuitarDraftWebEditor(document: document, close: { dismiss() }, closeDirty: { confirmDiscard = true })
-            .ignoresSafeArea(.container, edges: .bottom)
             .navigationBarBackButtonHidden(true)
             .toolbar(.hidden, for: .navigationBar)
             .interactiveDismissDisabled()
@@ -46,12 +45,23 @@ private struct GuitarDraftWebEditor: UIViewRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator(document: document, close: close, closeDirty: closeDirty) }
 
-    func makeUIView(context: Context) -> WKWebView {
+    func makeUIView(context: Context) -> UIView {
+        let container = UIView()
         let config = WKWebViewConfiguration()
         config.allowsInlineMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = []
         config.userContentController.add(context.coordinator, name: "guitarEditor")
         let web = WKWebView(frame: .zero, configuration: config)
+        // Both modes use the same safe viewport. A PDFKit scroll view must not
+        // change WebKit's automatic content insets when it becomes interactive.
+        web.scrollView.contentInsetAdjustmentBehavior = .never
+        web.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(web)
+        let safe = container.safeAreaLayoutGuide
+        NSLayoutConstraint.activate([
+            web.leadingAnchor.constraint(equalTo: safe.leadingAnchor), web.trailingAnchor.constraint(equalTo: safe.trailingAnchor),
+            web.topAnchor.constraint(equalTo: safe.topAnchor), web.bottomAnchor.constraint(equalTo: safe.bottomAnchor)
+        ])
         web.isOpaque = false
         web.backgroundColor = .systemBackground
         web.navigationDelegate = context.coordinator
@@ -59,12 +69,13 @@ private struct GuitarDraftWebEditor: UIViewRepresentable {
         if let page = GuitarEditorPage.url, let root = Bundle.main.resourceURL {
             web.loadFileURL(page, allowingReadAccessTo: root)
         }
-        return web
+        return container
     }
-    func updateUIView(_ web: WKWebView, context: Context) { }
-    static func dismantleUIView(_ web: WKWebView, coordinator: Coordinator) {
+    func updateUIView(_ container: UIView, context: Context) { }
+    static func dismantleUIView(_ container: UIView, coordinator: Coordinator) {
         coordinator.cancelSource()
         coordinator.closePage()
+        guard let web = coordinator.web else { return }
         web.configuration.userContentController.removeScriptMessageHandler(forName: "guitarEditor")
         web.evaluateJavaScript("window.disposeGuitarEditor?.()", completionHandler: nil)
         web.stopLoading()
@@ -186,16 +197,16 @@ private struct GuitarDraftWebEditor: UIViewRepresentable {
                     do {
                         let page = try await sourceReader.originalPage(for: source)
                         try Task.checkCancellation()
-                        guard pageToken == token else { return }
+                        guard pageToken == token, let container = web.superview else { return }
                         let viewer = ScoreOriginalPageView(source: page)
                         viewer.onState = { [weak self] page, count, enlarged in
                             guard let self, let token = self.pageToken else { return }
                             self.sendPage(["token": token, "page": page, "count": count, "enlarged": enlarged])
                         }
                         viewer.isHidden = pageFrame == nil
-                        viewer.frame = pageFrame ?? .zero
+                        viewer.frame = pageFrame.map { web.convert($0, to: container) } ?? .zero
                         pageView = viewer
-                        web.addSubview(viewer)
+                        container.addSubview(viewer)
                     } catch {
                         if !Task.isCancelled && pageToken == token {
                             sendPage(["token": token, "error": "整页原谱无法显示：\(error.localizedDescription)"])
@@ -294,7 +305,7 @@ private struct GuitarDraftWebEditor: UIViewRepresentable {
                 let frame = CGRect(x: x * scale, y: y * scale, width: width * scale, height: height * scale).intersection(web.bounds)
                 if !frame.isEmpty { pageFrame = frame }
             }
-            if let frame = pageFrame { pageView?.frame = frame }
+            if let frame = pageFrame, let container = web.superview { pageView?.frame = web.convert(frame, to: container) }
             pageView?.isHidden = pageFrame == nil
         }
 
