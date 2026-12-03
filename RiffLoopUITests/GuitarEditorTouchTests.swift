@@ -21,6 +21,9 @@ final class GuitarEditorTouchTests: XCTestCase {
         web.descendants(matching: .any).matching(identifier: "查看整页原谱").firstMatch.tap()
         let page = app.descendants(matching: .any).matching(identifier: "score.original.page").firstMatch
         XCTAssertTrue(page.waitForExistence(timeout: 10))
+        let fit = web.buttons["放大原谱至适宽"].firstMatch
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: fit)
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 10), .completed)
         XCTAssertTrue(fret.exists)
         XCTAssertLessThan(page.frame.maxY, baseline.minY, "Only the reference strip should receive original-page gestures")
         func pixels() throws -> Data {
@@ -39,6 +42,10 @@ final class GuitarEditorTouchTests: XCTestCase {
         fret.coordinate(withNormalizedOffset: center).tap()
         let position = web.staticTexts["第 2 拍位 · 第 2 弦"].firstMatch
         XCTAssertTrue(position.waitForExistence(timeout: 5))
+        let snapshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        snapshot.name = "Inline-original-selected-note-mini"
+        snapshot.lifetime = .keepAlways
+        add(snapshot)
         web.buttons["2"].firstMatch.tap()
         web.buttons["5"].firstMatch.tap()
         XCTAssertTrue(page.exists, "An edit on the same page must keep the original open")

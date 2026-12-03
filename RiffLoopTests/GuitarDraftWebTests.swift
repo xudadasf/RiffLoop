@@ -204,10 +204,29 @@ final class GuitarDraftWebTests: XCTestCase {
             XCTAssertTrue(displayed, "The real message handler must return the material JPEG")
             let unmatched = try await eval("document.querySelector('#next').click(); document.querySelector('#sourceLabel').textContent", web)
             XCTAssertEqual(unmatched as? String, "此小节没有对应原图")
-            let before = try await eval("""
+            func waitFor(_ js: String) async throws {
+                let deadline = Date().addingTimeInterval(5)
+                while Date() < deadline {
+                    if try await eval(js, web) as? Bool == true { return }
+                    try await Task.sleep(for: .milliseconds(50))
+                }
+                XCTFail(js)
+            }
+            _ = try await eval("""
                 document.getElementById('stringDown').click();
                 [...document.querySelectorAll('#keypad button')].find(b=>b.textContent==='8').click();
                 window.sourceReviewState=()=>JSON.stringify([session.dirty,session.bar,session.beat,session.string,session.revision,$('scoreViewport').scrollTop]);
+                true
+                """, web)
+            // The draft changes synchronously; alphaTab still has to engrave and replace the old rest's hit targets.
+            try await waitFor("""
+                scoreEditor.barRects.length === 2 && !scoreEditor.revealPending &&
+                document.querySelector('.scoreTarget.selected')?.getAttribute('aria-label') === '第 2 小节 第 1 拍位 第 2 弦 8'
+                """)
+            let before = try await eval("""
+                const viewportForReview=$('scoreViewport');
+                const scrollRange=viewportForReview.scrollHeight-viewportForReview.clientHeight;
+                viewportForReview.scrollTop=Math.round(scrollRange*(viewportForReview.scrollTop<scrollRange/2 ? 0.75 : 0.25));
                 window.sourceReviewState()
                 """, web)
             XCTAssertTrue((before as? String)?.hasPrefix("[true,") == true)
@@ -233,14 +252,6 @@ final class GuitarDraftWebTests: XCTestCase {
             if !pdf {
                 let cropWidth = try await eval("window.verifiedSourceImage.naturalWidth", web) as? Double
                 XCTAssertGreaterThan(try XCTUnwrap(viewer.currentPage).bounds(for: .cropBox).width, try XCTUnwrap(cropWidth) * 1.9)
-            }
-            func waitFor(_ js: String) async throws {
-                let deadline = Date().addingTimeInterval(5)
-                while Date() < deadline {
-                    if try await eval(js, web) as? Bool == true { return }
-                    try await Task.sleep(for: .milliseconds(50))
-                }
-                XCTFail(js)
             }
             let fit = viewer.scaleFactor
             try await waitFor("!$('sourcePageFit').disabled")
