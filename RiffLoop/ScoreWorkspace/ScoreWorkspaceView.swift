@@ -5,21 +5,51 @@ import UniformTypeIdentifiers
 @MainActor
 final class ScoreWorkspaceModel: ObservableObject {
     @Published private(set) var files: [URL] = []
+    @Published private(set) var progressByFile: [URL: GuitarMaterialProgress] = [:]
     @Published private(set) var isWorking = false
     @Published var message: String?
 
     private let store: ScoreWorkspaceStore
+    private let drafts = GuitarDraftStore()
+    private var refreshNumber = 0
 
     init(store: ScoreWorkspaceStore = ScoreWorkspaceStore()) {
         self.store = store
     }
 
     func refresh() async {
+        refreshNumber += 1
+        let request = refreshNumber
         do {
-            files = try await store.files()
+            let current = try await store.files()
+            guard request == refreshNumber, !Task.isCancelled else { return }
+            files = current
+            let groups = try await drafts.singleMaterialProgress()
+            let names = Set(groups.keys.map(\.name))
+            var progress: [URL: GuitarMaterialProgress] = [:]
+            for url in current where names.contains(url.lastPathComponent) {
+                guard request == refreshNumber, !Task.isCancelled else { return }
+                guard let digest = try? await ScoreRegionsStore(source: url).materialDigest() else { continue }
+                let material = ScoreSequenceMaterial(name: url.lastPathComponent, sourceDigest: digest)
+                if let versions = groups[material] {
+                    progress[url] = GuitarMaterialProgress(material: material, versions: versions)
+                }
+            }
+            guard request == refreshNumber, !Task.isCancelled else { return }
+            progressByFile = progress
         } catch {
+            guard request == refreshNumber, !Task.isCancelled else { return }
             message = "读取制谱素材失败：\(error.localizedDescription)"
         }
+    }
+
+    func removeProgress(_ removal: GuitarProgressRemoval) async {
+        guard !isWorking else { return }
+        isWorking = true
+        defer { isWorking = false }
+        do { try await removal.remove(from: drafts) }
+        catch { message = "删除进度失败：\(error.localizedDescription)" }
+        await refresh()
     }
 
     func importFiles(_ urls: [URL]) async {
@@ -87,6 +117,7 @@ struct ScoreWorkspaceView: View {
     @State private var isImporterPresented = false
     @State private var selectedPhotos: [PhotosPickerItem] = []
     @State private var filePendingDeletion: URL?
+    @State private var progressPendingDeletion: GuitarProgressRemoval?
     @State private var materialToOpen: URL?
     @State private var materialToFrame: URL?
 
@@ -118,6 +149,12 @@ struct ScoreWorkspaceView: View {
                             Image(systemName: "crop").frame(width: 44, height: 44).contentShape(Rectangle())
                         }
                         .accessibilityLabel("调整识别框")
+                        if let progress = model.progressByFile[url] {
+                            Button(role: .destructive) { progressPendingDeletion = .material(progress) } label: {
+                                Text("删除进度").fixedSize().frame(minHeight: 44).contentShape(Rectangle())
+                            }
+                            .accessibilityIdentifier("workspace.deleteProgress.\(url.lastPathComponent)")
+                        }
                         Button(role: .destructive) { filePendingDeletion = url } label: {
                             Text("删除副本").fixedSize().frame(minHeight: 44).contentShape(Rectangle())
                         }
@@ -149,6 +186,9 @@ struct ScoreWorkspaceView: View {
         }
         .overlay {
             if model.isWorking { ProgressView("正在处理素材…").padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12)) }
+        }
+        .confirmGuitarProgressRemoval($progressPendingDeletion) { removal in
+            Task { await model.removeProgress(removal) }
         }
         .task { await model.refresh() }
         .onChange(of: selectedPhotos) { _, items in

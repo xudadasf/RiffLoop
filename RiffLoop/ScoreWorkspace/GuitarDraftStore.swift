@@ -1,3 +1,4 @@
+import CryptoKit
 import Darwin
 import Foundation
 
@@ -53,22 +54,84 @@ actor GuitarDraftStore {
         }.sorted { $0.uuidString < $1.uuidString }
     }
 
-    struct MaterialMatch: Identifiable, Sendable {
+    struct MaterialMatch: Identifiable, Equatable, Sendable {
         let id: UUID
         let title: String
         let barCount: Int
         let modified: Date
+        fileprivate let digest: Data
+    }
+
+    func singleMaterialProgress() throws -> [ScoreSequenceMaterial: [MaterialMatch]] {
+        try Self.updateLock.withLock { try progressGroups() }
     }
 
     func matches(for material: ScoreSequenceMaterial) throws -> [MaterialMatch] {
-        try listIDs().compactMap { id -> MaterialMatch? in
-            guard let draft = try? load(id), draft.materials.contains(material) else { return nil }
+        try Self.updateLock.withLock { try progressGroups(for: material)[material] ?? [] }
+    }
+
+    /// Legacy drafts keep their IDs so their exported GP still points to the same result.
+    /// The most recently saved single-material draft is the active one.
+    private func progressGroups(for material: ScoreSequenceMaterial? = nil) throws -> [ScoreSequenceMaterial: [MaterialMatch]] {
+        var groups: [ScoreSequenceMaterial: [MaterialMatch]] = [:]
+        for id in try listIDs() {
+            guard let data = try? readData(id), let draft = try? decode(data) else { continue }
+            let materials = draft.materials
+            guard let source = materials.first, material == nil || material == source,
+                  materials.allSatisfy({ $0 == source }) else { continue }
             let date = try fileURL(id).resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
-            return MaterialMatch(id: id, title: draft.title, barCount: draft.bars.count, modified: date ?? .distantPast)
-        }.sorted { $0.modified > $1.modified }
+            groups[source, default: []].append(MaterialMatch(id: id, title: draft.title, barCount: draft.bars.count,
+                modified: date ?? .distantPast, digest: Data(SHA256.hash(data: data))))
+        }
+        return groups.mapValues { matches in
+            matches.sorted { ($0.modified, $0.id.uuidString) > ($1.modified, $1.id.uuidString) }
+        }
+    }
+
+    /// Distinct recognitions on different screens must not publish two drafts for the same material.
+    func createRecognition(_ draft: GuitarDraft) throws -> UUID {
+        let materials = Set(draft.materials)
+        guard materials.count == 1, let material = materials.first else { throw GuitarDraftStoreError.invalidDraft }
+        return try Self.updateLock.withLock {
+            guard try progressGroups(for: material)[material] == nil else { throw GuitarDraftStoreError.conflict }
+            return try writeNew(draft, id: UUID())
+        }
+    }
+
+    func replaceRecognition(_ draft: GuitarDraft, id: UUID, replacing expected: GuitarDraft,
+                            for material: ScoreSequenceMaterial) throws {
+        guard Set(draft.materials) == [material] else { throw GuitarDraftStoreError.invalidDraft }
+        let data = try encoded(draft)
+        try Self.updateLock.withLock {
+            guard try progressGroups(for: material)[material]?.first?.id == id else { throw GuitarDraftStoreError.conflict }
+            try replace(data, id: id, expecting: expected)
+        }
+    }
+
+    func removeRecognition(for material: ScoreSequenceMaterial, matching expected: [MaterialMatch]) throws {
+        try Self.updateLock.withLock {
+            let current = try progressGroups(for: material)[material] ?? []
+            if current.isEmpty { return }
+            // A retry may already have removed some history. A new/edited draft or a different active ID is a conflict.
+            guard current.first == expected.first, current.allSatisfy(expected.contains) else { throw GuitarDraftStoreError.conflict }
+            // Remove the active draft last. If a file operation fails, the active progress stays active.
+            for match in current.reversed() { try fileManager.removeItem(at: fileURL(match.id)) }
+        }
+    }
+
+    func removeHistoricalProgress(for material: ScoreSequenceMaterial, matching expected: MaterialMatch) throws {
+        try Self.updateLock.withLock {
+            let current = try progressGroups(for: material)[material] ?? []
+            guard current.dropFirst().contains(expected) else { throw GuitarDraftStoreError.conflict }
+            try fileManager.removeItem(at: fileURL(expected.id))
+        }
     }
 
     func load(_ id: UUID) throws -> GuitarDraft {
+        try decode(readData(id))
+    }
+
+    private func readData(_ id: UUID) throws -> Data {
         let url = fileURL(id)
         // O_NOFOLLOW and fstat inspect the opened object, not an earlier path
         // lookup; reads remain bounded even if the file grows after inspection.
@@ -89,6 +152,10 @@ actor GuitarDraftStore {
             }
         } catch { throw GuitarDraftStoreError.invalidFile }
         guard data.count <= maxBytes else { throw GuitarDraftStoreError.tooLarge }
+        return data
+    }
+
+    private func decode(_ data: Data) throws -> GuitarDraft {
         let draft: GuitarDraft
         do { draft = try JSONDecoder().decode(GuitarDraft.self, from: data) }
         catch { throw GuitarDraftStoreError.invalidDraft }
@@ -100,6 +167,10 @@ actor GuitarDraftStore {
     /// including a symlink, is never replaced.
     @discardableResult
     func create(_ draft: GuitarDraft, id: UUID = UUID()) throws -> UUID {
+        try Self.updateLock.withLock { try writeNew(draft, id: id) }
+    }
+
+    private func writeNew(_ draft: GuitarDraft, id: UUID) throws -> UUID {
         let data = try encoded(draft)
         try fileManager.createDirectory(at: folder, withIntermediateDirectories: true)
         let destination = fileURL(id)
@@ -135,8 +206,10 @@ actor GuitarDraftStore {
     /// Reject stale editors instead of overwriting another in-app update.
     func update(_ draft: GuitarDraft, id: UUID, replacing expected: GuitarDraft) throws {
         let data = try encoded(draft)
-        Self.updateLock.lock()
-        defer { Self.updateLock.unlock() }
+        try Self.updateLock.withLock { try replace(data, id: id, expecting: expected) }
+    }
+
+    private func replace(_ data: Data, id: UUID, expecting expected: GuitarDraft) throws {
         guard try load(id) == expected else { throw GuitarDraftStoreError.conflict }
         try data.write(to: fileURL(id), options: .atomic)
     }

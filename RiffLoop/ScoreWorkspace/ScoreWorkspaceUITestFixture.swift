@@ -40,11 +40,18 @@ struct ScoreWorkspaceUITestFixture: View {
                             let region = ScoreRegion(x: 0.05, y: 0.2, width: 0.9, height: 0.6)
                             let regions = ScoreRegionsStore(source: copy)
                             try await regions.savePage(index: 0, rotation: 0, regions: [region])
-                            if ProcessInfo.processInfo.environment["RIFFLOOP_SOURCE_GESTURE_TEST"] == "1" {
+                            let legacyProgress = ProcessInfo.processInfo.environment["RIFFLOOP_PROGRESS_DELETE_TEST"] == "1"
+                            if legacyProgress || ProcessInfo.processInfo.environment["RIFFLOOP_SOURCE_GESTURE_TEST"] == "1" {
                                 let reference = GuitarSource(name: copy.lastPathComponent, digest: try await regions.materialDigest(),
                                     page: 0, region: region, measureLine: .init(x1: 0.1, y1: 0.85, x2: 0.9, y2: 0.85))
+                                let drafts = GuitarDraftStore()
+                                if legacyProgress {
+                                    let older = GuitarDraft(title: "旧版手工修改", bars: [GuitarBar(source: reference)])
+                                    _ = try await drafts.create(older)
+                                    _ = try await drafts.create(GuitarDraft(title: "第二份历史", bars: older.bars))
+                                }
                                 let beats = [16, 17, 18, 19].map { GuitarBeat(notes: [GuitarNote(string: 2, fret: $0)]) }
-                                _ = try await GuitarDraftStore().create(GuitarDraft(bars: [GuitarBar(beats: beats, source: reference)]))
+                                _ = try await drafts.create(GuitarDraft(bars: [GuitarBar(beats: beats, source: reference)]), id: id)
                             }
                         }
                     }

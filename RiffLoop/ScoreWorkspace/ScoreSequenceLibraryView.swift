@@ -65,7 +65,7 @@ private struct ScoreSequenceListItem: Identifiable {
 }
 
 private struct ScoreSequenceOpenContext {
-    let id: UUID
+    let store: ScoreSequenceStore
     let plan: ScoreSequencePlan
     let pageNumbers: [ScoreSequenceRegionReference: Int]
     let materialURLs: [String: URL]
@@ -115,10 +115,11 @@ private final class ScoreSequenceLibraryModel: ObservableObject {
             }
             let plan = try await ScoreSequenceFactory.makePlan(from: sources)
             let id = UUID()
-            try await ScoreSequenceStore(id: id).save(plan)
+            let store = ScoreSequenceStore(id: id)
+            try await store.save(plan)
             files = current
             plans.append(ScoreSequenceListItem(id: id, plan: plan))
-            openedPlan = await makeOpenContext(id: id, plan: plan, availableFiles: current)
+            openedPlan = await makeOpenContext(store: store, plan: plan, availableFiles: current)
         } catch {
             message = "无法创建计划：\(error.localizedDescription)"
         }
@@ -129,13 +130,14 @@ private final class ScoreSequenceLibraryModel: ObservableObject {
         busy = true
         defer { busy = false }
         do {
-            guard let plan = try await ScoreSequenceStore(id: id).load() else {
+            let store = ScoreSequenceStore(id: id)
+            guard let plan = try await store.load() else {
                 message = "计划文件已不存在，请刷新列表。"
                 return
             }
             let current = try await workspace.files()
             files = current
-            openedPlan = await makeOpenContext(id: id, plan: plan, availableFiles: current)
+            openedPlan = await makeOpenContext(store: store, plan: plan, availableFiles: current)
         } catch {
             message = "无法打开计划：\(error.localizedDescription)"
         }
@@ -153,7 +155,7 @@ private final class ScoreSequenceLibraryModel: ObservableObject {
         }
     }
 
-    private func makeOpenContext(id: UUID, plan: ScoreSequencePlan, availableFiles: [URL]) async -> ScoreSequenceOpenContext {
+    private func makeOpenContext(store: ScoreSequenceStore, plan: ScoreSequencePlan, availableFiles: [URL]) async -> ScoreSequenceOpenContext {
         var numbers: [ScoreSequenceRegionReference: Int] = [:]
         var materialURLs: [String: URL] = [:]
         var available: [ScoreSequenceRegionReference] = []
@@ -186,7 +188,7 @@ private final class ScoreSequenceLibraryModel: ObservableObject {
             issues.append("可取消采用后保存并重新打开以刷新提示；同一素材中新画的区域可在此页追加，素材内容已变时需要新建计划。")
         }
         let newRegions = ScoreSequenceFactory.newRegions(in: available, plan: plan)
-        return ScoreSequenceOpenContext(id: id, plan: plan, pageNumbers: numbers,
+        return ScoreSequenceOpenContext(store: store, plan: plan, pageNumbers: numbers,
                                         materialURLs: materialURLs, newRegions: newRegions, issues: issues)
     }
 }
@@ -280,7 +282,7 @@ struct ScoreSequenceLibraryView: View {
                 ScoreSequenceEditorView(plan: opened.plan, pageNumbers: opened.pageNumbers,
                                         materialURLs: opened.materialURLs,
                                         newRegions: opened.newRegions) { updated in
-                    try await ScoreSequenceStore(id: opened.id).save(updated)
+                    try await opened.store.save(updated)
                 }
                 .safeAreaInset(edge: .top) {
                     if !opened.issues.isEmpty {

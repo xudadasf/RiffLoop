@@ -337,58 +337,140 @@ private struct GuitarDraftWebEditor: UIViewRepresentable {
 
 struct GuitarDraftLibraryView: View {
     @State private var documents: [GuitarDraftDocument] = []
+    @State private var progress: [GuitarMaterialProgress] = []
+    @State private var expandedHistory: Set<ScoreSequenceMaterial> = []
     @State private var selected: GuitarDraftDocument?
-    @State private var deleting: GuitarDraftDocument?
+    @State private var deleting: GuitarProgressRemoval?
+    @State private var busy = false
     @State private var message: String?
     private let store = GuitarDraftStore()
+
     var body: some View {
         List {
             Section {
                 Button("新建电吉他曲谱") {
                     Task {
+                        guard !busy else { return }
+                        busy = true
+                        defer { busy = false }
                         do { let draft = GuitarDraft(); let id = try await store.create(draft); selected = .init(id: id, draft: draft) }
                         catch { message = error.localizedDescription }
                     }
                 }
                 Text("保存进度后可以继续编辑。核对完成后，点“导出 GP”更新练习列表中的曲谱。")
             }
-            ForEach(documents) { document in
-                HStack {
-                Button { selected = document } label: {
-                    VStack(alignment: .leading) {
-                        Text(document.draft.title)
-                        Text("\(document.draft.bars.count) 小节 · \(document.draft.tempo) BPM · \(document.draft.numerator)/\(document.draft.denominator)").font(.caption).foregroundStyle(.secondary)
+            if !progress.isEmpty {
+                Section("素材编辑进度") {
+                    ForEach(progress) { item in
+                        if let active = item.versions.first {
+                            VStack(alignment: .leading, spacing: 4) {
+                                progressRow(active, in: item, isCurrent: true)
+                                if item.versions.count > 1 {
+                                    let expanded = expandedHistory.contains(item.material)
+                                    Button {
+                                        if expanded { expandedHistory.remove(item.material) }
+                                        else { expandedHistory.insert(item.material) }
+                                    } label: {
+                                        Label("历史版本（\(item.versions.count - 1)）",
+                                              systemImage: expanded ? "chevron.down" : "chevron.right")
+                                            .font(.subheadline).frame(minHeight: 44)
+                                    }
+                                    .buttonStyle(.borderless)
+                                    .accessibilityValue(expanded ? "已展开" : "已收起")
+                                    if expanded {
+                                        ForEach(item.versions.dropFirst()) { version in
+                                            progressRow(version, in: item, isCurrent: false)
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
-                Spacer()
-                Button("清理草稿", role: .destructive) { deleting = document }.buttonStyle(.borderless)
+            }
+            ForEach(documents) { document in
+                HStack {
+                    Button { selected = document } label: {
+                        VStack(alignment: .leading) {
+                            Text(document.draft.title)
+                            Text("\(document.draft.bars.count) 小节 · \(document.draft.tempo) BPM · \(document.draft.numerator)/\(document.draft.denominator)")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .contentShape(Rectangle())
+                    }
+                    Button(role: .destructive) { deleting = .draft(document) } label: {
+                        Text("删除草稿").fixedSize().frame(minHeight: 44).contentShape(Rectangle())
+                    }
                 }
+                .buttonStyle(.borderless)
             }
             if let message { Text(message).foregroundStyle(.orange) }
         }
+        .disabled(busy)
         .navigationTitle("电吉他曲谱")
         .task { await refresh() }
         .fullScreenCover(item: $selected, onDismiss: { Task { await refresh() } }) { GuitarDraftEditorView(document: $0) }
-        .confirmationDialog("仅删除这份编辑草稿，已生成的 GP 和原素材会保留。请确认修正结果已另存。", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), titleVisibility: .visible) {
-            Button("删除这份草稿", role: .destructive) {
-                guard let document = deleting else { return }
-                Task {
-                    do { try await store.remove(document.id, matching: document.draft); await refresh() }
-                    catch { message = error.localizedDescription }
-                    deleting = nil
-                }
+        .confirmGuitarProgressRemoval($deleting) { removal in
+            Task {
+                guard !busy else { return }
+                busy = true
+                defer { busy = false }
+                do { try await removal.remove(from: store) }
+                catch { message = error.localizedDescription }
+                await refresh()
             }
-            Button("保留", role: .cancel) { deleting = nil }
         }
     }
+
+    private func progressRow(_ version: GuitarDraftStore.MaterialMatch, in item: GuitarMaterialProgress,
+                             isCurrent: Bool) -> some View {
+        HStack {
+            Button {
+                Task {
+                    guard !busy else { return }
+                    busy = true
+                    defer { busy = false }
+                    do { selected = .init(id: version.id, draft: try await store.load(version.id)) }
+                    catch { message = error.localizedDescription; await refresh() }
+                }
+            } label: {
+                VStack(alignment: .leading) {
+                    Text(isCurrent ? item.material.name : version.title)
+                        .lineLimit(2).truncationMode(.middle)
+                    Text("\(version.barCount) 小节 · \(version.modified.formatted(date: .abbreviated, time: .shortened))")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .accessibilityIdentifier("progress.open.\(version.id.uuidString)")
+            Button(role: .destructive) {
+                deleting = isCurrent ? .material(item) : .history(item.material, version)
+            } label: {
+                Text(isCurrent ? "删除进度" : "删除版本").fixedSize().frame(minHeight: 44).contentShape(Rectangle())
+            }
+            .accessibilityIdentifier("progress.delete.\(version.id.uuidString)")
+        }
+        .buttonStyle(.borderless)
+    }
+
     private func refresh() async {
         do {
-            var result: [GuitarDraftDocument] = []
-            for id in try await store.listIDs() {
-                do { result.append(.init(id: id, draft: try await store.load(id))) }
+            let groups = try await store.singleMaterialProgress()
+            let groupedIDs = Set(groups.values.flatMap { $0.map(\.id) })
+            var others: [GuitarDraftDocument] = []
+            for id in try await store.listIDs() where !groupedIDs.contains(id) {
+                do { others.append(.init(id: id, draft: try await store.load(id))) }
                 catch { message = "部分草稿暂时无法读取：\(error.localizedDescription)" }
             }
-            documents = result
+            guard !Task.isCancelled else { return }
+            progress = groups.map { GuitarMaterialProgress(material: $0.key, versions: $0.value) }
+                .sorted {
+                    let order = $0.material.name.localizedStandardCompare($1.material.name)
+                    return order == .orderedSame ? $0.material.sourceDigest < $1.material.sourceDigest : order == .orderedAscending
+                }
+            documents = others
         } catch { message = error.localizedDescription }
     }
 }

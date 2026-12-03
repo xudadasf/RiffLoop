@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// A task explicitly selects its materials; names are unique within the workspace.
@@ -79,7 +80,7 @@ struct ScoreRecognitionOrder: Equatable {
     let settings: ScoreRecognitionSettings
 }
 
-enum ScoreSequenceError: Error, Equatable {
+enum ScoreSequenceError: LocalizedError, Equatable {
     case invalidPlan
     case invalidNumber
     case invalidGap
@@ -89,6 +90,11 @@ enum ScoreSequenceError: Error, Equatable {
     case unreviewedMaterials([String])
     case unresolvedRegions([Int])
     case unregisteredRegions([ScoreSequenceRegionReference])
+    case conflict
+
+    var errorDescription: String? {
+        self == .conflict ? "此计划已在其他窗口修改或删除，请重新打开。" : nil
+    }
 }
 
 /// Number identifies a box, while array order identifies its writing position.
@@ -114,6 +120,25 @@ struct ScoreSequencePlan: Codable, Equatable {
 
     var selectedEntries: [ScoreSequenceEntry] { entries.filter(\.isSelected) }
     var effectiveSettings: ScoreRecognitionSettings { recognitionSettings ?? .standard }
+
+    /// Number comes from the material's saved frame order, even if the user
+    /// moved a row to a different writing position in the recognition settings.
+    fileprivate func restoringOptions(from saved: Self) throws -> Self {
+        guard materials == saved.materials else { throw ScoreSequenceError.invalidPlan }
+        let old = Dictionary(uniqueKeysWithValues: saved.entries.map { ($0.reference, $0) })
+        if entries.count == old.count && entries.allSatisfy({ old[$0.reference]?.number == $0.number }) {
+            return saved
+        }
+        var result = self
+        result.recognitionSettings = saved.recognitionSettings
+        result.uniformGapAfter = saved.uniformGapAfter
+        for i in result.entries.indices {
+            let previous = old[result.entries[i].reference]
+            result.entries[i].isSelected = previous?.isSelected ?? true
+            result.entries[i].gapAfter = saved.uniformGapAfter ?? previous?.gapAfter ?? 1
+        }
+        return result
+    }
 
     func validate() throws {
         guard version == 1, recognitionSettings?.isValid != false,
@@ -219,9 +244,22 @@ struct ScoreSequencePlan: Codable, Equatable {
 /// Plans are separate from the source material and the practice library.
 actor ScoreSequenceStore {
     private let fileURL: URL
+    private var baseline: ScoreSequencePlan?
 
     init(id: UUID, folder: URL? = nil) {
         fileURL = Self.planFolder(folder).appendingPathComponent(id.uuidString + ".json")
+    }
+
+    static func openShortcut(_ current: ScoreSequencePlan, folder: URL? = nil) async throws
+        -> (store: ScoreSequenceStore, plan: ScoreSequencePlan, isSaved: Bool) {
+        try current.validate()
+        guard current.materials.count == 1, let material = current.materials.first else { throw ScoreSequenceError.invalidPlan }
+        let key = "RiffLoop/material-plan/v1/" + material.sourceDigest + "/" + material.name.precomposedStringWithCanonicalMapping
+        let bytes = Array(SHA256.hash(data: Data(key.utf8)).prefix(16))
+        let store = ScoreSequenceStore(id: NSUUID(uuidBytes: bytes) as UUID, folder: folder)
+        guard let saved = try await store.load() else { return (store, current, false) }
+        let plan = try current.restoringOptions(from: saved)
+        return (store, plan, plan == saved)
     }
 
     /// Ignore arbitrary files and links; a corrupt plan remains visible and load reports the error.
@@ -248,6 +286,11 @@ actor ScoreSequenceStore {
     }
 
     func load() throws -> ScoreSequencePlan? {
+        baseline = try readPlan()
+        return baseline
+    }
+
+    private func readPlan() throws -> ScoreSequencePlan? {
         guard FileManager.default.fileExists(atPath: fileURL.path) else { return nil }
         let plan: ScoreSequencePlan
         do {
@@ -261,17 +304,23 @@ actor ScoreSequenceStore {
 
     func save(_ plan: ScoreSequencePlan) throws {
         try plan.validate()
-        try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try JSONEncoder().encode(plan).write(to: fileURL, options: [.atomic])
+        try ScoreMaterialAccess.synchronized {
+            guard try readPlan() == baseline else { throw ScoreSequenceError.conflict }
+            try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try JSONEncoder().encode(plan).write(to: fileURL, options: [.atomic])
+            baseline = plan
+        }
     }
 
     /// Delete this task only; materials and other tasks are not touched.
     func delete() throws {
-        guard FileManager.default.fileExists(atPath: fileURL.path) else { return }
-        let values = try fileURL.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
-        guard values.isRegularFile == true, values.isSymbolicLink != true else {
-            throw ScoreSequenceError.invalidPlan
+        try ScoreMaterialAccess.synchronized {
+            guard FileManager.default.fileExists(atPath: fileURL.path) else { return }
+            let values = try fileURL.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+            guard values.isRegularFile == true, values.isSymbolicLink != true else {
+                throw ScoreSequenceError.invalidPlan
+            }
+            try FileManager.default.removeItem(at: fileURL)
         }
-        try FileManager.default.removeItem(at: fileURL)
     }
 }

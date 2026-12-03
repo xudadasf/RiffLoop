@@ -144,7 +144,7 @@ struct ScoreSequenceEditorView: View {
             }
         }
         .fullScreenCover(item: $generated) { GuitarDraftEditorView(document: $0) }
-        .confirmationDialog("此设置已有编辑进度", isPresented: Binding(
+        .confirmationDialog("已有编辑进度", isPresented: Binding(
             get: { previousProgress != nil }, set: { if !$0 { previousProgress = nil } }
         ), titleVisibility: .visible, presenting: previousProgress) { previous in
             Button("继续编辑") { generated = previous }
@@ -180,9 +180,10 @@ struct ScoreSequenceEditorView: View {
                 recognitionProgress = "正在核对素材和区域…"
                 let regions = try await TabRecognitionPipeline.regions(plan: plan, materialURLs: materialURLs)
                 let store = GuitarDraftStore()
-                let id = try GuitarRecognitionIdentity.id(regions: regions, settings: plan.effectiveSettings)
-                if let previous, previous.id != id { throw GuitarDraftStoreError.conflict }
-                if previous == nil, try await store.listIDs().contains(id) {
+                let target = try GuitarRecognitionIdentity(regions: regions, settings: plan.effectiveSettings)
+                let existing = try await target.existingID(in: store)
+                if let previous, previous.id != existing { throw GuitarDraftStoreError.conflict }
+                if previous == nil, let id = existing {
                     previousProgress = .init(id: id, draft: try await store.load(id))
                     return
                 }
@@ -190,12 +191,14 @@ struct ScoreSequenceEditorView: View {
                     await MainActor.run { recognitionProgress = "正在识别第 \(current) / \(total) 个区域…" }
                 }
                 draft.sourceMaterials = draft.materials
+                let id: UUID
                 if let previous {
                     guard !Task.isCancelled else { model.message = "已停止，原进度已保留。"; return }
+                    id = previous.id
                     draft.editRevision = UUID()
-                    try await store.update(draft, id: id, replacing: previous.draft)
+                    try await target.replace(draft, id: id, replacing: previous.draft, in: store)
                 } else {
-                    try await store.create(draft, id: id)
+                    id = try await target.create(draft, in: store)
                 }
                 generated = .init(id: id, draft: draft)
             } catch { model.message = "识别未完成：\(error.localizedDescription)" }

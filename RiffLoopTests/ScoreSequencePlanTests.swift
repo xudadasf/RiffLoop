@@ -137,6 +137,73 @@ final class ScoreSequencePlanTests: XCTestCase {
         )
     }
 
+    func testMaterialShortcutReopensOnePlanAndUsesTheCurrentFrameNumbers() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let a = region(first, page: 0), b = region(first, page: 1), c = region(first, page: 2)
+        let current = try ScoreSequencePlan(materials: [first], regions: [a, b, c])
+        let manual = ScoreSequenceStore(id: UUID(), folder: folder)
+        try await manual.save(current)
+        let shortcut = try await ScoreSequenceStore.openShortcut(current, folder: folder)
+        XCTAssertFalse(shortcut.isSaved)
+        var edited = shortcut.plan
+        try edited.setRecognitionSettings(.init(tempo: 87, numerator: 6, denominator: 8, tuning: [38,45,50,55,59,64]))
+        try edited.setUniformGapAfter(0)
+        try edited.assign(number: 3, toPosition: 0)
+        try edited.setSelected(false, number: 2)
+        try await shortcut.store.save(edited)
+
+        let reopened = try await ScoreSequenceStore.openShortcut(current, folder: folder)
+        XCTAssertTrue(reopened.isSaved)
+        XCTAssertEqual(reopened.plan, edited, "The user can change the writing order independently of the frame numbers")
+        let newBox = region(first, page: 1)
+        let reboxed = try ScoreSequencePlan(materials: [first], regions: [b, newBox, a])
+        let refreshed = try await ScoreSequenceStore.openShortcut(reboxed, folder: folder)
+        XCTAssertFalse(refreshed.isSaved)
+        XCTAssertEqual(refreshed.plan.entries.map(\.reference), [b, newBox, a])
+        XCTAssertEqual(refreshed.plan.entries.map(\.isSelected), [false, true, true])
+        XCTAssertEqual(refreshed.plan.uniformGapAfter, 0)
+        XCTAssertEqual(refreshed.plan.effectiveSettings, edited.effectiveSettings)
+        try await refreshed.store.save(refreshed.plan)
+        let other = try ScoreSequencePlan(materials: [second], regions: [region(second, page: 0)])
+        let otherShortcut = try await ScoreSequenceStore.openShortcut(other, folder: folder)
+        try await otherShortcut.store.save(other)
+        XCTAssertEqual(try ScoreSequenceStore.listIDs(folder: folder).count, 3)
+        let unchangedManualPlan = try await manual.load()
+        XCTAssertEqual(unchangedManualPlan, current)
+    }
+
+    func testLibraryAndMaterialShortcutRejectStaleSavesAfterEditingOrDeleting() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let plan = try ScoreSequencePlan(materials: [first], regions: [region(first, page: 0)])
+        let shortcut = try await ScoreSequenceStore.openShortcut(plan, folder: folder)
+        let otherWindow = try await ScoreSequenceStore.openShortcut(plan, folder: folder)
+        try await shortcut.store.save(plan)
+        var different = plan
+        try different.setUniformGapAfter(2)
+        do {
+            try await otherWindow.store.save(different)
+            XCTFail("Two windows cannot create separate or conflicting defaults")
+        } catch ScoreSequenceError.conflict { }
+        let id = try XCTUnwrap(ScoreSequenceStore.listIDs(folder: folder).first)
+        let library = ScoreSequenceStore(id: id, folder: folder)
+        _ = try await library.load()
+        try await library.save(different)
+        do {
+            try await shortcut.store.save(plan)
+            XCTFail("A shortcut cannot overwrite the plan changed from the library")
+        } catch ScoreSequenceError.conflict { }
+        let reloaded = try await ScoreSequenceStore.openShortcut(plan, folder: folder)
+        XCTAssertEqual(reloaded.plan, different)
+        try await library.delete()
+        do {
+            try await reloaded.store.save(different)
+            XCTFail("A still-open window cannot recreate a deleted plan")
+        } catch ScoreSequenceError.conflict { }
+        XCTAssertTrue(try ScoreSequenceStore.listIDs(folder: folder).isEmpty)
+    }
+
     func testSeparateTasksPersistWithoutOverwritingEachOther() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }

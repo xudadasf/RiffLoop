@@ -204,21 +204,50 @@ final class GuitarPracticeFileStoreTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: original), data(9))
     }
 
-    func testRecognitionIdentityUsesContentsRegionOrderAndSettingsNotContainerURL() throws {
+    func testRecognizingChangedSettingsResumesTheSameMaterialAndKeepsItsPublishedFile() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let drafts = GuitarDraftStore(folder: root.appendingPathComponent("drafts"))
+        let scores = GuitarPracticeFileStore(folder: root.appendingPathComponent("scores"),
+                                             receipts: root.appendingPathComponent("receipts"), drafts: drafts)
+        var source = GuitarSource(name: "solo.png", digest: String(repeating: "a", count: 64), page: 0,
+                                  region: ScoreRegion(x: 0, y: 0, width: 1, height: 0.5))
+        let url = root.appendingPathComponent(source.name)
+        let original = try GuitarRecognitionIdentity(regions: [.init(url: url, source: source, rotation: 0, gapAfter: 0)],
+                                                     settings: .standard)
+        let corrected = GuitarDraft(title: "手动核对", bars: [GuitarBar(beats: [GuitarBeat(notes: [GuitarNote(string: 2, fret: 17)])], source: source)])
+        let id = try await original.create(corrected, in: drafts)
+        let gp = try await scores.publish(data(9), id: id)
+        source.region = ScoreRegion(x: 0.1, y: 0, width: 0.8, height: 0.4)
+        let changed = try GuitarRecognitionIdentity(regions: [.init(url: url, source: source, rotation: 0, gapAfter: 2)],
+                                                    settings: .init(tempo: 80, numerator: 3, denominator: 4, tuning: corrected.tuning))
+        let resumed = try await changed.existingID(in: drafts)
+        XCTAssertEqual(resumed, id)
+        let draft = try await drafts.load(id)
+        XCTAssertEqual(draft, corrected)
+        try await drafts.remove(id, matching: corrected)
+        let nextID = try await changed.create(corrected, in: drafts)
+        XCTAssertNotEqual(nextID, id)
+        XCTAssertEqual(try Data(contentsOf: gp.url), data(9))
+    }
+
+    func testMultiMaterialRecognitionKeepsItsExistingIdentityRules() throws {
         let source = GuitarSource(name: "test.png", digest: String(repeating: "a", count: 64), page: 0,
                                  region: ScoreRegion(x: 0, y: 0, width: 0.5, height: 0.5))
         let first = TabRecognitionRegion(url: URL(fileURLWithPath: "/old/test.png"), source: source, rotation: 0, gapAfter: 0)
         let moved = TabRecognitionRegion(url: URL(fileURLWithPath: "/new/test.png"), source: source, rotation: 0, gapAfter: 0)
-        let id = try GuitarRecognitionIdentity.id(regions: [first], settings: .standard)
-        XCTAssertEqual(id, try GuitarRecognitionIdentity.id(regions: [moved], settings: .standard))
+        var other = source
+        other.name = "second.png"
+        let second = TabRecognitionRegion(url: URL(fileURLWithPath: "/old/second.png"), source: other, rotation: 0, gapAfter: 0)
+        let id = try GuitarRecognitionIdentity(regions: [first, second], settings: .standard)
+        XCTAssertEqual(id, try GuitarRecognitionIdentity(regions: [moved, second], settings: .standard))
         let spaced = TabRecognitionRegion(url: first.url, source: source, rotation: 0, gapAfter: 1)
-        XCTAssertNotEqual(id, try GuitarRecognitionIdentity.id(regions: [spaced], settings: .standard))
+        XCTAssertNotEqual(id, try GuitarRecognitionIdentity(regions: [spaced, second], settings: .standard))
         let slower = ScoreRecognitionSettings(tempo: 70, numerator: 4, denominator: 4, tuning: [40,45,50,55,59,64])
-        XCTAssertNotEqual(id, try GuitarRecognitionIdentity.id(regions: [first], settings: slower))
+        XCTAssertNotEqual(id, try GuitarRecognitionIdentity(regions: [first, second], settings: slower))
         var cropped = source; cropped.region = ScoreRegion(id: source.region.id, x: 0.1, y: 0, width: 0.4, height: 0.5)
         let changed = TabRecognitionRegion(url: first.url, source: cropped, rotation: 0, gapAfter: 0)
-        XCTAssertNotEqual(id, try GuitarRecognitionIdentity.id(regions: [changed], settings: .standard))
-        XCTAssertNotEqual(try GuitarRecognitionIdentity.id(regions: [first, changed], settings: .standard),
-                          try GuitarRecognitionIdentity.id(regions: [changed, first], settings: .standard))
+        XCTAssertNotEqual(id, try GuitarRecognitionIdentity(regions: [changed, second], settings: .standard))
+        XCTAssertNotEqual(id, try GuitarRecognitionIdentity(regions: [second, first], settings: .standard))
     }
 }

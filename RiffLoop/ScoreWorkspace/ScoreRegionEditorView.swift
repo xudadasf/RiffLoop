@@ -353,8 +353,7 @@ struct ScoreRegionEditorView: View {
     private enum Dialog { case delete(UUID), discard, message(String) }
     @State private var dialog: Dialog?
     @State private var showDialog = false
-    @State private var nextPlan: ScoreSequencePlan?
-    @State private var nextPlanID = UUID()
+    @State private var nextPlan: (store: ScoreSequenceStore, plan: ScoreSequencePlan, isSaved: Bool)?
     private enum InputField: Hashable { case number }
     @FocusState private var editingInput: InputField?
 
@@ -459,7 +458,9 @@ struct ScoreRegionEditorView: View {
                 Button("下一步：识别设置") {
                     editingInput = nil
                     Task {
-                        if let plan = await model.makePlan() { nextPlanID = UUID(); nextPlan = plan }
+                        guard let plan = await model.makePlan() else { return }
+                        do { nextPlan = try await ScoreSequenceStore.openShortcut(plan) }
+                        catch { model.message = "无法打开识别设置：\(error.localizedDescription)" }
                     }
                 }
                 .accessibilityIdentifier("region.next")
@@ -503,14 +504,14 @@ struct ScoreRegionEditorView: View {
         .fullScreenCover(isPresented: Binding(
             get: { nextPlan != nil }, set: { if !$0 { nextPlan = nil } }
         )) {
-            if let plan = nextPlan {
+            if let opened = nextPlan {
                 // Give the plan its own navigation controls. Reusing this stack
                 // hides the destination's custom Back button on iPad.
                 NavigationStack {
-                    ScoreSequenceEditorView(plan: plan, isSaved: false,
-                        pageNumbers: Dictionary(uniqueKeysWithValues: plan.entries.map { ($0.reference, $0.number) }),
+                    ScoreSequenceEditorView(plan: opened.plan, isSaved: opened.isSaved,
+                        pageNumbers: Dictionary(uniqueKeysWithValues: opened.plan.entries.map { ($0.reference, $0.number) }),
                         materialURLs: [model.source.lastPathComponent: model.source]) { updated in
-                            try await ScoreSequenceStore(id: nextPlanID).save(updated)
+                            try await opened.store.save(updated)
                         }
                 }
             }
