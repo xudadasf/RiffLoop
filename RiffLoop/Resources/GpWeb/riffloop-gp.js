@@ -8,13 +8,16 @@
     const POSITION_POST_INTERVAL_MILLISECONDS = 50;
     let reproductionGeneration = 0;
     let scoreLoadID = null;
+    let playRequestID = null;
     let incomingScore = null;
     let backingTransfer = null;
     let backingRevision = 0;
     const post = (event, payload) => {
         const handler = window.webkit?.messageHandlers?.riffloop;
         if (handler) {
-            handler.postMessage({ event, ...(payload === undefined ? {} : { payload }), scoreLoadID, observedLoadGeneration: reproductionGeneration, javascriptMilliseconds: performance.now() });
+            const transportEvent = event === "playerStateChanged" || event === "playerFinished" || event === "rangeLoopCompleted";
+            handler.postMessage({ event, ...(payload === undefined ? {} : { payload }), scoreLoadID,
+                ...(transportEvent ? { playRequestID } : {}), observedLoadGeneration: reproductionGeneration, javascriptMilliseconds: performance.now() });
         }
     };
     const syncMonitor = window.RiffLoopSyncMonitor.create({ report: post });
@@ -662,6 +665,7 @@
             startDeferredBacking,
             markBackingStarted,
             applyBackingOutput,
+            reportCurrentState: () => reportState(wantsPlayback, false),
             isPlayingIntent
         };
     };
@@ -948,11 +952,16 @@
         // Publish a settled pause and cancel clicks; only an explicit Play resumes.
         if (transitioning) transport.pause(true);
     };
-    const playPauseBoth = () => {
+    const playPauseBoth = (startOnly = false) => {
         const transitioning = loopTransitioning || countIn.active;
+        if (startOnly && (transport.isPlayingIntent() || transitioning)) {
+            transport.reportCurrentState();
+            return true;
+        }
         rangeCountInRestarter.cancel();
         if (transitioning) { transport.pause(true); return; }
         if (!transport.isPlayingIntent()) scoreFollow.reset();
+        if (startOnly) return transport.play();
         transport.toggle();
     };
 
@@ -1551,6 +1560,7 @@
             incomingScore = null;
             backingTransfer = null;
             scoreLoadID = typeof loadID === "string" ? loadID : null;
+            playRequestID = null;
             reproductionGeneration += 1;
             pendingPausedSeek = null;
             trackTimbres = preparedTrackTimbres;
@@ -1582,8 +1592,9 @@
         },
         setOutputLatency(seconds) { nativeOutputLatency = Math.max(0, Math.min(0.5, Number(seconds) || 0)); },
         playPause() { configureAudioOutput(); playPauseBoth(); },
-        pause() { rangeCountInRestarter.cancel(); transport.pause(true); },
-        stop() { rangeCountInRestarter.cancel(); transport.stop(); seekBoth(stopTick()); },
+        play(requestID) { playRequestID = requestID; configureAudioOutput(); return playPauseBoth(true); },
+        pause() { playRequestID = null; rangeCountInRestarter.cancel(); transport.pause(true); },
+        stop() { playRequestID = null; rangeCountInRestarter.cancel(); transport.stop(); seekBoth(stopTick()); },
         seekTick(tick, user = false) { seekBoth(tick, { user }); },
         setPlaybackSpeed(speed) {
             globalThis.riffloopSyncMonitor?.transition("speed_requested", { speed: Number(speed) });
@@ -1813,6 +1824,7 @@
         },
         lifecycle(active) {
             if (!active) {
+                playRequestID = null;
                 rangeCountInRestarter.cancel();
                 transport.pause();
             }

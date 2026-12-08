@@ -1,5 +1,6 @@
 import XCTest
 import AVFAudio
+import WebKit
 @testable import RiffLoop
 
 final class GpStageInteractionTests: XCTestCase {
@@ -462,6 +463,137 @@ final class GpStageInteractionTests: XCTestCase {
             XCTAssertNil(model.loopPreview)
             XCTAssertFalse(model.isPlaying)
         }
+    }
+
+    @MainActor
+    func testDisconnectDuringPendingStartRejectsLateAudioAndCountInUntilNextPlay() {
+        let model = makeStagedModel(playing: false)
+        let plan = model.gpStages, range = model.loopRange
+        model.receive(.ready)
+        model.receive(.playerReady)
+        let web = WKWebView()
+        model.attach(webView: web)
+        defer { withExtendedLifetime(web) {} }
+
+        model.togglePlayback()
+        XCTAssertFalse(model.isPlaying)
+        XCTAssertFalse(model.canSelectStage(for: .gp), "The play command has been dispatched but is not acknowledged")
+        model.handleAudioRouteChange(reason: AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue)
+        model.handleAudioRouteChange(reason: AVAudioSession.RouteChangeReason.newDeviceAvailable.rawValue)
+        XCTAssertTrue(model.canSelectStage(for: .gp), "An output disconnect cancels an in-flight start")
+        model.receive(.playerStateChanged(.init(state: 0, stopped: false, transitioning: true)))
+        startPlayback(model)
+        model.receive(.rangeLoopCompleted)
+        XCTAssertFalse(model.isPlaying)
+        XCTAssertFalse(model.gpProgress.clockRunning)
+        assertStage(model, plan: plan, range: range, index: 1, remaining: 2)
+
+        model.togglePlayback()
+        startPlayback(model)
+        XCTAssertTrue(model.isPlaying, "An explicit Play after reconnection remains available")
+        model.togglePlayback()
+        XCTAssertFalse(model.isPlaying)
+    }
+
+    @MainActor
+    func testSystemInterruptionRejectsLatePlayingReceiptAndKeepsStagePaused() async throws {
+        let model = makeStagedModel(playing: true)
+        let plan = model.gpStages, range = model.loopRange
+        let center = NotificationCenter.default
+        center.post(name: AVAudioSession.interruptionNotification, object: nil,
+                    userInfo: [AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.began.rawValue])
+        let deadline = Date().addingTimeInterval(3)
+        while model.isPlaying && Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertFalse(model.isPlaying)
+        startPlayback(model)
+        model.receive(.rangeLoopCompleted)
+        XCTAssertFalse(model.isPlaying, "A playing receipt queued before the interruption cannot restart the stage")
+        XCTAssertFalse(model.gpProgress.clockRunning)
+        assertStage(model, plan: plan, range: range, index: 1, remaining: 2)
+        model.pause()
+    }
+
+    @MainActor
+    func testGPInterruptionResumesWithOnePlayCommandOnlyWhenPermitted() async throws {
+        let model = makeStagedModel(playing: false)
+        model.receive(.ready)
+        model.receive(.playerReady)
+        let web = WKWebView()
+        _ = try await web.evaluateJavaScript("""
+            window.transportCommands = [];
+            window.playIDs = [];
+            window.riffloop = new Proxy({}, { get: (_, name) => (id) => {
+                if (['play', 'playPause', 'pause'].includes(name)) window.transportCommands.push(name);
+                if (name === 'play') { window.playIDs.push(id); return !window.rejectStart; }
+            } });
+            true;
+            """)
+        model.attach(webView: web)
+        defer { model.pause() }
+        func send(_ type: AVAudioSession.InterruptionType, permitted: Bool = false) async {
+            NotificationCenter.default.post(name: AVAudioSession.interruptionNotification, object: nil,
+                userInfo: [AVAudioSessionInterruptionTypeKey: type.rawValue,
+                           AVAudioSessionInterruptionOptionKey: permitted ? AVAudioSession.InterruptionOptions.shouldResume.rawValue : 0])
+            // Drain the real notification subscriber, which runs on the main run loop.
+            await withCheckedContinuation { continuation in
+                RunLoop.main.perform { continuation.resume() }
+            }
+        }
+        func commands() async throws -> [String] {
+            let recorded = try await web.evaluateJavaScript("window.transportCommands.splice(0)")
+            return try XCTUnwrap(recorded as? [String])
+        }
+        func state(_ playing: Bool, id: String?) {
+            var message: [String: Any] = ["event": "playerStateChanged",
+                "payload": ["state": playing ? 1 : 0, "stopped": false, "scorePlaying": playing] as [String: Any]]
+            message["playRequestID"] = id
+            model.receiveWebMessage(message)
+        }
+        model.togglePlayback()
+        await send(.began) // No WebKit playing acknowledgement has arrived yet.
+        startPlayback(model)
+        XCTAssertFalse(model.isPlaying)
+        await send(.ended, permitted: true)
+        await send(.ended, permitted: true)
+        let resumed = try await commands()
+        XCTAssertEqual(resumed, ["play", "pause", "play"])
+        let captured = try await web.evaluateJavaScript("window.playIDs")
+        let ids = try XCTUnwrap(captured as? [String])
+        guard ids.count == 2 else { return XCTFail("Missing native start commands") }
+        XCTAssertNotEqual(ids[0], ids[1])
+        state(false, id: nil) // The pause from the previous interruption.
+        state(false, id: ids[0])
+        model.receiveWebMessage(["event": "playerFinished", "playRequestID": ids[0]])
+        XCTAssertFalse(model.canSelectStage(for: .gp), "Old pause/finish messages cannot settle a new start")
+        XCTAssertTrue(AVAudioSession.sharedInstance().prefersNoInterruptionsFromSystemAlerts)
+
+        await send(.began)
+        state(true, id: ids[1])
+        await send(.ended)
+        let denied = try await commands()
+        XCTAssertEqual(denied, ["pause"])
+        XCTAssertFalse(model.isPlaying)
+
+        model.togglePlayback()
+        let lastID = try await web.evaluateJavaScript("window.playIDs.at(-1)")
+        state(true, id: try XCTUnwrap(lastID as? String))
+        XCTAssertTrue(model.isPlaying)
+        let rounds = model.totalCompletedLoops
+        model.receiveWebMessage(["event": "rangeLoopCompleted", "playRequestID": ids[1]])
+        XCTAssertEqual(model.totalCompletedLoops, rounds)
+        await send(.began)
+        model.pause()
+        await send(.ended, permitted: true)
+        let cancelled = try await commands()
+        XCTAssertEqual(cancelled, ["play", "pause", "pause"])
+        XCTAssertFalse(model.isPlaying)
+
+        _ = try await web.evaluateJavaScript("window.rejectStart = true")
+        model.togglePlayback()
+        let deadline = Date().addingTimeInterval(3)
+        while !model.canSelectStage(for: .gp) && Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(model.canSelectStage(for: .gp), "A rejected current start releases the pending request")
+        XCTAssertFalse(model.isPlaying)
     }
 
     @MainActor

@@ -19,7 +19,10 @@ final class GpWebViewModel: ObservableObject {
         endTick: 0
     )
     @Published private(set) var isPlaying = false {
-        didSet { if !isPlaying && gpStagesEnabled { gpProgress.setPlaying(false, now: ProcessInfo.processInfo.systemUptime) } }
+        didSet {
+            if !isPlaying && gpStagesEnabled { gpProgress.setPlaying(false, now: ProcessInfo.processInfo.systemUptime) }
+            if !isPlaying && !gpPlayRequestPending { systemAlertPreference.end() }
+        }
     }
     @Published private(set) var isStandaloneMetronomePlaying = false
     @Published private(set) var standaloneBpm = 120.0
@@ -32,8 +35,15 @@ final class GpWebViewModel: ObservableObject {
     @Published private(set) var gpStagesEnabled = false
     @Published private(set) var standaloneStagesEnabled = false
     @Published private(set) var gpProgress = LoopStageProgress()
+    // WebKit can deliver a queued playing/count-in receipt after native audio has been interrupted.
+    private var gpPausedForAudioInterruption = false
+    private var gpPlayRequestID: String?
     // Disable stage selection between a Play command and WebKit's state acknowledgement.
-    @Published private var gpPlayRequestPending = false
+    @Published private var gpPlayRequestPending = false {
+        didSet {
+            if !gpPlayRequestPending && !isPlaying { systemAlertPreference.end() }
+        }
+    }
     @Published private(set) var standaloneGap = MetronomeGapPattern()
     // When both ladders are armed, a pause keeps the last transport's readout on the deck.
     private var lastStageTransport: TempoStageTransport = .gp
@@ -265,6 +275,7 @@ final class GpWebViewModel: ObservableObject {
     private var nativeBackingSyncPoints: [GpBackingSyncPoint] = []
     private var speedLadderBaseSpeed: Double?
     private let interruptionRecovery = AudioInterruptionRecovery()
+    private let systemAlertPreference = GpSystemAlertPreference()
     private var audioObservers = Set<AnyCancellable>()
     private var recoveryAttempts = 0
     private var recoveryTask: Task<Void, Never>?
@@ -301,13 +312,12 @@ final class GpWebViewModel: ObservableObject {
         self.settingsStore = settingsStore
         settingsStore.migrateGpPositions()
         interruptionRecovery.onBegan = { [weak self] in
-            guard let self, self.isPlaying || self.isStandaloneMetronomePlaying else { return nil }
+            guard let self else { return nil }
             let standalone = self.isStandaloneMetronomePlaying
-            ReproductionStore.shared.record("incident", "gp.audio_interrupted", ["reason": "session_interruption"])
-            self.pause()
+            guard self.interruptPlayback(reason: "session_interruption") else { return nil }
             return { [weak self] in
                 guard let self, self.sceneActive, self.playerReady else { return }
-                if standalone { self.startStandaloneMetronome() } else { self.togglePlayback() }
+                if standalone { self.startStandaloneMetronome() } else { self.requestGpPlayback() }
             }
         }
         interruptionRecovery.onDisconnect = { [weak self] in
@@ -341,6 +351,7 @@ final class GpWebViewModel: ObservableObject {
         let finite = { (value: Double) in value.isFinite && value >= 0 ? value : 0 }
         var info: [String: Any] = [
             "reason": reason,
+            "prefersNoInterruptionsFromSystemAlerts": session.prefersNoInterruptionsFromSystemAlerts,
             "route": session.currentRoute.outputs.map { "\($0.portType.rawValue):\($0.portName)" }.joined(separator: ","),
             "sampleRate": finite(session.sampleRate),
             "outputLatency": finite(session.outputLatency),
@@ -358,14 +369,20 @@ final class GpWebViewModel: ObservableObject {
         }
     }
 
-    private func interruptPlayback(reason: String) {
-        guard isPlaying || isStandaloneMetronomePlaying else { return }
-        ReproductionStore.shared.record("incident", "gp.audio_interrupted", ["reason": reason])
+    @discardableResult private func interruptPlayback(reason: String) -> Bool {
+        guard isPlaying || gpPlayRequestPending || isStandaloneMetronomePlaying else { return false }
+        if isPlaying || gpPlayRequestPending { gpPausedForAudioInterruption = true }
+        ReproductionStore.shared.record("incident", "gp.audio_interrupted", [
+            "reason": reason,
+            "alertProtectionBeforePause": String(AVAudioSession.sharedInstance().prefersNoInterruptionsFromSystemAlerts)
+        ])
         pause()
+        return true
     }
 
     func recoverWebContent() {
         pendingGpRecovery = nil
+        gpPlayRequestID = nil
         gpPlayRequestPending = false
         cancelTransfers()
         scoreLoadID = nil
@@ -427,7 +444,9 @@ final class GpWebViewModel: ObservableObject {
 
     private func loadScore(data: Data, fileName: String, recovering snapshot: GpRecoverySnapshot?) {
         pendingGpRecovery = nil
+        gpPausedForAudioInterruption = false
         currentScoreDigest = SHA256.hash(data: data)
+        gpPlayRequestID = nil
         gpPlayRequestPending = false
         cancelTransfers()
         pendingScoreData = nil
@@ -527,25 +546,33 @@ final class GpWebViewModel: ObservableObject {
             ReproductionRecorder.shared.end(reproductionOperation, result: "method_returned; check subsequent state/async events")
         }
         guard playerReady, !loopSelection.isDragging else { return }
-        if isPlaying {
+        if isPlaying || gpPlayRequestPending {
             // Silence native accompaniment at the tap, without waiting for WebKit.
             pause()
+        } else {
+            requestGpPlayback()
+        }
+    }
+
+    private func requestGpPlayback() {
+        guard playerReady, !loopSelection.isDragging else { return }
+        do {
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+            systemAlertPreference.begin()
+            try session.setActive(true)
+            reportAudioOutputInfo(reason: "playback_activated")
+            call("setOutputLatency", arguments: [session.outputLatency + session.ioBufferDuration])
+        } catch {
+            systemAlertPreference.end()
+            errorMessage = "音频输出暂不可用：\(error.localizedDescription)"
             return
         }
-        if !isPlaying {
-            do {
-                let session = AVAudioSession.sharedInstance()
-                try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
-                try session.setActive(true)
-                reportAudioOutputInfo(reason: "playback_activated")
-                call("setOutputLatency", arguments: [session.outputLatency + session.ioBufferDuration])
-            } catch {
-                errorMessage = "音频输出暂不可用：\(error.localizedDescription)"
-                return
-            }
-        }
+        gpPausedForAudioInterruption = false
+        let requestID = UUID().uuidString
+        gpPlayRequestID = requestID
         gpPlayRequestPending = true
-        call("playPause")
+        call("play", arguments: [requestID])
     }
 
     func toggleStandaloneMetronome() {
@@ -710,6 +737,7 @@ final class GpWebViewModel: ObservableObject {
     }
 
     func pause() {
+        gpPlayRequestID = nil
         gpPlayRequestPending = false
         interruptionRecovery.cancel()
         stopStandaloneMetronome()
@@ -728,6 +756,7 @@ final class GpWebViewModel: ObservableObject {
     }
 
     func stop() {
+        gpPlayRequestID = nil
         gpPlayRequestPending = false
         resumeAwaitingPosition = nil
         interruptionRecovery.cancel()
@@ -1183,6 +1212,8 @@ final class GpWebViewModel: ObservableObject {
             ReproductionRecorder.shared.end(reproductionOperation, result: "method_returned; check subsequent state/async events")
         }
         if !isActive {
+            gpPlayRequestID = nil
+            gpPlayRequestPending = false
             nativeBackingPlayer.pause()
             nativeBackingPlaybackRequested = false
             nativeBackingStarted = false
@@ -1220,6 +1251,9 @@ final class GpWebViewModel: ObservableObject {
         let envelope = body as? [String: Any]
         let messageID = envelope?["scoreLoadID"] as? String
         if let messageID, messageID != scoreLoadID { return }
+        if let name = envelope?["event"] as? String,
+           name == "playerStateChanged" || name == "playerFinished" || name == "rangeLoopCompleted",
+           (envelope?["playRequestID"] as? String) != gpPlayRequestID { return }
         if let name = envelope?["event"] as? String, ["scoreLoaded", "backingAudioLoaded", "backingStream"].contains(name) {
             // Reject superseded scores before decoding potentially huge embedded audio.
             guard let messageID, messageID == scoreLoadID else { return }
@@ -1311,7 +1345,10 @@ final class GpWebViewModel: ObservableObject {
                 lastProfileSaveDate = Date()
             }
         case let .playerStateChanged(state):
-            gpPlayRequestPending = false
+            // Reset/seek can publish Paused during play() itself. Its Boolean result reports rejection.
+            if gpPlayRequestPending && state.state != 1 && state.transitioning != true { return }
+            defer { gpPlayRequestPending = false }
+            if gpPausedForAudioInterruption && (state.state == 1 || state.transitioning == true) { return }
             if isStandaloneMetronomePlaying {
                 if state.state == 1 { call("pause") }
                 return
@@ -1972,7 +2009,7 @@ final class GpWebViewModel: ObservableObject {
         // Native cleanup still runs while WebContent is unavailable. Settings are
         // sent again by the ready/scoreLoaded flow once the replacement page exists.
         guard rendererReady else {
-            if function == "playPause" { gpPlayRequestPending = false }
+            if function == "play" { gpPlayRequestPending = false }
             return
         }
         // Binary load arguments are already preserved as material snapshots; never duplicate base64 in the journal.
@@ -1980,12 +2017,13 @@ final class GpWebViewModel: ObservableObject {
             ? "binary omitted; see materials" : String(describing: arguments)
         let operation = ReproductionRecorder.shared.begin("gp.command." + function, details: ["arguments": safeArguments, "loadID": reproductionLoad ?? "none"])
         guard let webView else {
-            if function == "playPause" { gpPlayRequestPending = false }
+            if function == "play" { gpPlayRequestPending = false }
             ReproductionRecorder.shared.end(operation, result: "not_dispatched: webview_missing")
             return
         }
 
         let commandLoadID = scoreLoadID
+        let commandPlayID = gpPlayRequestID
         do {
             let data = try JSONSerialization.data(withJSONObject: arguments)
             guard let json = String(data: data, encoding: .utf8) else { return }
@@ -2003,7 +2041,8 @@ final class GpWebViewModel: ObservableObject {
                         if (typeof command !== "function") {
                             return { ok: false, message: `命令不存在：${name}` };
                         }
-                        command.apply(null, \(json));
+                        const value = command.apply(null, \(json));
+                        if (name === "play") return { ok: true, accepted: value !== false };
                         return { ok: true };
                     } catch (error) {
                         return {
@@ -2018,6 +2057,7 @@ final class GpWebViewModel: ObservableObject {
                 guard !diagnosticOnly else { return }
                 Task { @MainActor [weak self] in
                     guard self?.scoreLoadID == commandLoadID else { return }
+                    if function == "play" && self?.gpPlayRequestID != commandPlayID { return }
                     if let error {
                         ReproductionStore.shared.record("incident", "gp.command_failed", [
                             "command": function,
@@ -2026,10 +2066,12 @@ final class GpWebViewModel: ObservableObject {
                         self?.reportCommandFailure(function, message: error.localizedDescription)
                         return
                     }
-                    guard
-                        let result = result as? [String: Any],
-                        result["ok"] as? Bool == false
-                    else { return }
+                    guard let result = result as? [String: Any] else { return }
+                    if function == "play", result["accepted"] as? Bool == false {
+                        self?.gpPlayRequestID = nil
+                        self?.gpPlayRequestPending = false
+                    }
+                    guard result["ok"] as? Bool == false else { return }
                     let message = result["message"] as? String ?? "未知 JavaScript 异常"
                     ReproductionStore.shared.record("incident", "gp.command_failed", [
                         "command": function,
@@ -2049,7 +2091,10 @@ final class GpWebViewModel: ObservableObject {
         }
     }
     private func reportCommandFailure(_ function: String, message: String) {
-        if function == "playPause" { gpPlayRequestPending = false }
+        if function == "play" {
+            gpPlayRequestID = nil
+            gpPlayRequestPending = false
+        }
         let detail = "GP 命令 \(function) 执行失败：\(message)"
         if loadPhase != nil && (function == "loadScore" || function == "loadSoundFont") {
             receive(.error(detail))

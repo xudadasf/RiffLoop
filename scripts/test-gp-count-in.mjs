@@ -111,8 +111,11 @@ const applyLoopModeImplementation = source.slice(source.indexOf('    const apply
 const cancelTransitionStart = source.indexOf('    const cancelRangeTransition =');
 const cancelTransitionImplementation = cancelTransitionStart < 0 ? '' : source.slice(cancelTransitionStart,
     source.indexOf('    const playPauseBoth =', cancelTransitionStart));
+const playPauseImplementation = source.slice(source.indexOf('    const playPauseBoth ='), source.indexOf('    const trackPayload ='));
+const playMethodStart = source.indexOf('        playPause(');
+const playPauseMethod = source.slice(playMethodStart, source.indexOf('        pause() {', playMethodStart));
 const makeToggleHarness = new Function('createTransport', 'createRestarter', 'createClicks', `
-    let loopCountInEnabled = true, loopTransitioning = false;
+    let loopCountInEnabled = true, loopTransitioning = false, playRequestID = null;
     let rangeLoopingEnabled = true, wholeSongLoopingEnabled = false, rangeCompletionAwaitingReset = false;
     let committedRange = { firstBar: 0, lastBar: 0, startTick: 960, endTick: 1920 };
     let pendingRangeHighlight = committedRange;
@@ -153,7 +156,9 @@ const makeToggleHarness = new Function('createTransport', 'createRestarter', 'cr
     });
     ${applyLoopModeImplementation}
     ${cancelTransitionImplementation}
-    const controls = { ${loopCountInMethod} ${clearRangeMethod} ${loopModeMethods} };
+    const configureAudioOutput = () => {}, scoreFollow = { reset() {} };
+    ${playPauseImplementation}
+    const controls = { ${playPauseMethod} ${loopCountInMethod} ${clearRangeMethod} ${loopModeMethods} };
     applyLoopMode();
     return { api, countIn, transport, rangeCountInRestarter, controls, reports, nodes,
         mode: () => ({ rangeLoopingEnabled, wholeSongLoopingEnabled, committedRange,
@@ -165,6 +170,14 @@ const makeToggleHarness = new Function('createTransport', 'createRestarter', 'cr
         flushPauseRetries: () => pauseRetries.splice(0).forEach(callback => callback())
     };
 `);
+{
+    const h = makeToggleHarness(transportFactory, restarterFactory, create);
+    h.transport.play(true);
+    h.controls.play();
+    assert.equal(h.transport.isPlayingIntent(), true, 'An explicit recovery start must never toggle a running score off');
+    h.controls.playPause();
+    assert.equal(h.transport.isPlayingIntent(), false, 'Ordinary toggle can still pause after recovery');
+}
 const exitCommands = [
     ['setLoopCountInEnabled', false], ['clearPlaybackRange', undefined],
     ['setRangeLoopingEnabled', false], ['setWholeSongLoopingEnabled', true]
