@@ -6,13 +6,17 @@ enum ScoreSequenceCreationError: LocalizedError {
     case withoutRegions([String])
 
     var errorDescription: String? {
+        description(displaying: { $0 })
+    }
+
+    func description(displaying nameForFile: (String) -> String) -> String {
         switch self {
         case .noMaterials:
             "请选择需要拼接的素材。"
         case let .unreadableMaterial(name, reason):
-            "无法读取素材“\(name)”的区域：\(reason)"
+            "无法读取素材“\(nameForFile(name))”的区域：\(reason)"
         case let .withoutRegions(names):
-            "以下素材还没有区域，请先打开素材画框：\n" + names.joined(separator: "\n")
+            "请先给以下素材画框：\n" + names.map(nameForFile).joined(separator: "\n")
         }
     }
 }
@@ -76,18 +80,26 @@ private struct ScoreSequenceOpenContext {
 @MainActor
 private final class ScoreSequenceLibraryModel: ObservableObject {
     @Published private(set) var files: [URL] = []
+    @Published private(set) var displayNames: [URL: String] = [:]
     @Published private(set) var plans: [ScoreSequenceListItem] = []
     @Published private(set) var busy = false
     @Published var message: String?
     @Published var openedPlan: ScoreSequenceOpenContext?
     private let workspace = ScoreWorkspaceStore()
 
+    private func refreshFiles() async throws {
+        let current = try await workspace.files()
+        let names = await ScoreMaterialNames.shared.displayNames(for: current)
+        displayNames = names
+        files = ScoreMaterialNames.sorted(current, by: names)
+    }
+
     func refresh() async {
         guard !busy else { return }
         busy = true
         defer { busy = false }
         do {
-            files = try await workspace.files()
+            try await refreshFiles()
             var result: [ScoreSequenceListItem] = []
             for id in try ScoreSequenceStore.listIDs() {
                 // A damaged plan remains visible; it must never silently disappear.
@@ -107,8 +119,8 @@ private final class ScoreSequenceLibraryModel: ObservableObject {
         defer { busy = false }
         do {
             // Re-read the workspace so an externally removed file is not skipped.
-            let current = try await workspace.files()
-            let sources = current.filter { selected.contains($0) }
+            try await refreshFiles()
+            let sources = files.filter { selected.contains($0) }
             guard sources.count == selected.count else {
                 message = "部分已选素材不存在，请刷新后重新选择。"
                 return
@@ -117,9 +129,13 @@ private final class ScoreSequenceLibraryModel: ObservableObject {
             let id = UUID()
             let store = ScoreSequenceStore(id: id)
             try await store.save(plan)
-            files = current
             plans.append(ScoreSequenceListItem(id: id, plan: plan))
-            openedPlan = await makeOpenContext(store: store, plan: plan, availableFiles: current)
+            openedPlan = await makeOpenContext(store: store, plan: plan, availableFiles: files)
+        } catch let error as ScoreSequenceCreationError {
+            message = error.description { name in
+                guard let url = files.first(where: { $0.lastPathComponent == name }) else { return name }
+                return displayNames[url] ?? name
+            }
         } catch {
             message = "无法创建计划：\(error.localizedDescription)"
         }
@@ -135,9 +151,8 @@ private final class ScoreSequenceLibraryModel: ObservableObject {
                 message = "计划文件已不存在，请刷新列表。"
                 return
             }
-            let current = try await workspace.files()
-            files = current
-            openedPlan = await makeOpenContext(store: store, plan: plan, availableFiles: current)
+            try await refreshFiles()
+            openedPlan = await makeOpenContext(store: store, plan: plan, availableFiles: files)
         } catch {
             message = "无法打开计划：\(error.localizedDescription)"
         }
@@ -161,14 +176,15 @@ private final class ScoreSequenceLibraryModel: ObservableObject {
         var available: [ScoreSequenceRegionReference] = []
         var issues: [String] = []
         for material in plan.materials {
+            let displayName = ScoreMaterialNames.shared.displayName(for: material)
             guard let source = availableFiles.first(where: { $0.lastPathComponent == material.name }) else {
-                issues.append("素材“\(material.name)”已缺失。")
+                issues.append("素材“\(displayName)”已缺失。")
                 continue
             }
             do {
                 let snapshot = try await ScoreRegionsStore(source: source).snapshot()
                 guard snapshot.sourceDigest == material.sourceDigest else {
-                    issues.append("素材“\(material.name)”的内容已更改。")
+                    issues.append("素材“\(displayName)”的内容已更改。")
                     continue
                 }
                 materialURLs[material.name] = source
@@ -179,7 +195,7 @@ private final class ScoreSequenceLibraryModel: ObservableObject {
                     available.append(ref)
                 }
             } catch {
-                issues.append("无法读取素材“\(material.name)”的区域：\(error.localizedDescription)")
+                issues.append("无法读取素材“\(displayName)”的区域：\(error.localizedDescription)")
             }
         }
         let missing = plan.selectedEntries.filter { numbers[$0.reference] == nil }.map(\.number)
@@ -196,17 +212,12 @@ private final class ScoreSequenceLibraryModel: ObservableObject {
 /// Explicit selection is separate from the region editor and practice player.
 struct ScoreSequenceLibraryView: View {
     @StateObject private var model = ScoreSequenceLibraryModel()
+    @ObservedObject private var materialNames = ScoreMaterialNames.shared
     @State private var selected: Set<URL> = []
     @State private var planPendingDeletion: UUID?
 
     var body: some View {
         List {
-            Section {
-                Text("选择要拼接的素材。每个素材需要先画好区域，计划会使用这些已保存的框。")
-                    .foregroundStyle(.secondary)
-                Text("素材按名称排列；每份素材按方框编号连接，并沿用每个框的间隔。已保存的计划保留原设置，需要采用新编号时请创建新计划。")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
             Section("选择素材") {
                 if model.files.isEmpty {
                     Text("暂无素材，请先导入并框选谱面。")
@@ -221,7 +232,7 @@ struct ScoreSequenceLibraryView: View {
                     )) {
                         HStack(spacing: 10) {
                             ScoreMaterialThumbnailView(url: url)
-                            Text(url.lastPathComponent)
+                            Text(model.displayNames[url] ?? url.lastPathComponent)
                         }
                     }
                     .disabled(model.busy)
@@ -243,7 +254,7 @@ struct ScoreSequenceLibraryView: View {
                                 Task { await model.open(id: item.id) }
                             } label: {
                                 VStack(alignment: .leading, spacing: 4) {
-                                    Text(plan.materials.map(\.name).joined(separator: "、"))
+                                    Text(plan.materials.map { materialNames.displayName(for: $0) }.joined(separator: "、"))
                                         .lineLimit(2)
                                     Text("计划 \(item.id.uuidString.prefix(8)) · \(plan.materials.count) 份素材 · \(plan.entries.count) 个区域")
                                         .font(.caption).foregroundStyle(.secondary)
@@ -273,7 +284,7 @@ struct ScoreSequenceLibraryView: View {
         .overlay {
             if model.busy { ProgressView("正在准备计划…").padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12)) }
         }
-        .task { await model.refresh() }
+        .task(id: materialNames.revision) { await model.refresh() }
         .navigationDestination(isPresented: Binding(
             get: { model.openedPlan != nil },
             set: { if !$0 { model.openedPlan = nil; Task { await model.refresh() } } }

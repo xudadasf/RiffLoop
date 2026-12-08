@@ -62,14 +62,14 @@ enum GuitarProgressRemoval {
         }
     }
 
-    var message: String {
+    @MainActor var message: String {
         switch self {
         case let .material(progress):
             let count = progress.versions.count
             let what = count > 1 ? "当前进度和 \(count - 1) 份历史版本" : "当前编辑进度"
-            return "将删除「\(progress.material.name)」的\(what)。素材、识别框及已导出的 GP 都会保留。"
+            return "将删除「\(ScoreMaterialNames.shared.displayName(for: progress.material))」的\(what)。素材、识别框及已导出的 GP 都会保留。"
         case let .history(material, version):
-            return "将删除「\(material.name)」在 \(version.modified.formatted(date: .abbreviated, time: .shortened)) 保存的历史版本。当前进度会保留。"
+            return "将删除「\(ScoreMaterialNames.shared.displayName(for: material))」在 \(version.modified.formatted(date: .abbreviated, time: .shortened)) 保存的历史版本。当前进度会保留。"
         case let .draft(document):
             return "将删除「\(document.draft.title)」的编辑草稿。已导出的 GP 会保留。"
         }
@@ -88,7 +88,7 @@ enum GuitarProgressRemoval {
 }
 
 extension View {
-    func confirmGuitarProgressRemoval(_ pending: Binding<GuitarProgressRemoval?>,
+    @MainActor func confirmGuitarProgressRemoval(_ pending: Binding<GuitarProgressRemoval?>,
                                       onConfirm: @escaping (GuitarProgressRemoval) -> Void) -> some View {
         alert(pending.wrappedValue?.title ?? "", isPresented: Binding(
             get: { pending.wrappedValue != nil }, set: { if !$0 { pending.wrappedValue = nil } }

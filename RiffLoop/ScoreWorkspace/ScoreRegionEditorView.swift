@@ -186,6 +186,9 @@ final class ScoreRegionEditorModel: ObservableObject {
             let latest = try await store.snapshot()
             refresh(from: latest)
             return try ScoreSequenceFactory.makePlan(from: [(source, latest)])
+        } catch ScoreSequenceCreationError.withoutRegions {
+            message = "请先在素材上画框。"
+            return nil
         } catch {
             message = "无法继续识别：\(error.localizedDescription)"
             return nil
@@ -385,7 +388,7 @@ struct ScoreRegionEditorView: View {
                     .accessibilityIdentifier("region.drawing")
             }
             .padding(.horizontal)
-            Text(resizingID == nil ? "每框圈住同一行的五线谱和下方 TAB；纯 TAB 只圈六线。双击拖角调整，按编号连接。" : "拖动四个角调整范围，松手自动保存；点“完成调整”退出。")
+            Text(resizingID == nil ? "圈住一行 TAB 和对应的五线谱（如有）。双击方框可拖角调整。" : "拖动角点调整范围，松手保存。")
                 .font(.caption).foregroundStyle(.secondary)
             if !externalOpen.pending.isEmpty {
                 HStack {
@@ -631,7 +634,7 @@ struct ScoreRegionEditorView: View {
                 .padding(.horizontal)
             }
             .frame(height: 60)
-            Text("共 \(model.totalRegions) 个框 · 间隔在下一步统一设置；具体小节在识别后的核对页面调整。")
+            Text("共 \(model.totalRegions) 个框")
                 .font(.caption).foregroundStyle(.secondary)
                 .accessibilityIdentifier("region.help")
         }

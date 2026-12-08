@@ -4,6 +4,7 @@ struct ScoreSequenceEditorView: View {
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var externalOpen: ScoreExternalOpenCoordinator
     @StateObject private var model: ScoreSequenceEditorModel
+    @ObservedObject private var materialNames = ScoreMaterialNames.shared
     @State private var confirmDiscard = false
     @State private var recognizing = false
     @State private var recognitionProgress = ""
@@ -39,17 +40,15 @@ struct ScoreSequenceEditorView: View {
                     .focused($editingInput, equals: .tuning)
                     .textInputAutocapitalization(.characters).autocorrectionDisabled()
                     .accessibilityIdentifier("sequence.tuning")
-                Text("调弦从第 6 弦到第 1 弦，音名用空格分开。BPM 和拍号由你设置。")
+                Text("调弦从第 6 弦到第 1 弦，音名用空格分隔。")
                     .font(.caption).foregroundStyle(.secondary)
                 HStack {
-                    Text("统一空白小节")
+                    Text("区域间空白小节")
                     TextField("小节数", text: $model.uniformGapInput).keyboardType(.numberPad).frame(maxWidth: 90)
                         .focused($editingInput, equals: .gap)
                         .accessibilityIdentifier("sequence.gap")
                     Text("0 表示连续").font(.caption).foregroundStyle(.secondary)
                 }
-                Text("在每两个区域之间插入相同数量的空白小节，末尾不追加。具体位置的增删，识别后到核对编辑页的“小节”中操作。")
-                    .font(.caption).foregroundStyle(.secondary)
                 if model.preservesLegacyGaps {
                     Text("旧任务含不同间隔，暂按原设置保留。填写上方数值即可统一替换。")
                         .font(.caption).foregroundStyle(.secondary)
@@ -61,8 +60,12 @@ struct ScoreSequenceEditorView: View {
                 }
             }
             Section("连接顺序") {
-                Text("新任务按画框页的编号排列；需要微调时点上移或下移。PDF 缩略图显示首页，以文字页码为准。")
-                    .font(.caption).foregroundStyle(.secondary)
+                if model.plan.selectedEntries.contains(where: { entry in
+                    entry.reference.pageIndex > 0 && materialURLs[entry.reference.material.name]?.pathExtension.lowercased() == "pdf"
+                }) {
+                    Text("PDF 缩略图为首页，区域页码见下方。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 if model.plan.selectedEntries.isEmpty { Text("请从下方选择需要采用的区域。") }
                 ForEach(Array(model.plan.selectedEntries.enumerated()), id: \.element.number) { index, entry in
                     HStack {
@@ -162,7 +165,7 @@ struct ScoreSequenceEditorView: View {
     }
 
     private func sourceDescription(_ entry: ScoreSequenceEntry) -> String {
-        let prefix = "\(entry.reference.material.name) · 第 \(entry.reference.pageIndex + 1) 页"
+        let prefix = "\(materialNames.displayName(for: entry.reference.material)) · 第 \(entry.reference.pageIndex + 1) 页"
         return pageNumbers[entry.reference].map { prefix + " · 素材框 \($0)" } ?? prefix
     }
 

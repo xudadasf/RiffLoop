@@ -336,6 +336,7 @@ private struct GuitarDraftWebEditor: UIViewRepresentable {
 }
 
 struct GuitarDraftLibraryView: View {
+    @ObservedObject private var materialNames = ScoreMaterialNames.shared
     @State private var documents: [GuitarDraftDocument] = []
     @State private var progress: [GuitarMaterialProgress] = []
     @State private var expandedHistory: Set<ScoreSequenceMaterial> = []
@@ -357,11 +358,10 @@ struct GuitarDraftLibraryView: View {
                         catch { message = error.localizedDescription }
                     }
                 }
-                Text("保存进度后可以继续编辑。核对完成后，点“导出 GP”更新练习列表中的曲谱。")
             }
             if !progress.isEmpty {
                 Section("素材编辑进度") {
-                    ForEach(progress) { item in
+                    ForEach(sortedProgress) { item in
                         if let active = item.versions.first {
                             VStack(alignment: .leading, spacing: 4) {
                                 progressRow(active, in: item, isCurrent: true)
@@ -436,7 +436,7 @@ struct GuitarDraftLibraryView: View {
                 }
             } label: {
                 VStack(alignment: .leading) {
-                    Text(isCurrent ? item.material.name : version.title)
+                    Text(isCurrent ? materialNames.displayName(for: item.material) : version.title)
                         .lineLimit(2).truncationMode(.middle)
                     Text("\(version.barCount) 小节 · \(version.modified.formatted(date: .abbreviated, time: .shortened))")
                         .font(.caption).foregroundStyle(.secondary)
@@ -455,6 +455,15 @@ struct GuitarDraftLibraryView: View {
         .buttonStyle(.borderless)
     }
 
+    private var sortedProgress: [GuitarMaterialProgress] {
+        progress.sorted { lhs, rhs in
+            let order = materialNames.displayName(for: lhs.material)
+                .localizedStandardCompare(materialNames.displayName(for: rhs.material))
+            if order != .orderedSame { return order == .orderedAscending }
+            return (lhs.material.name, lhs.material.sourceDigest) < (rhs.material.name, rhs.material.sourceDigest)
+        }
+    }
+
     private func refresh() async {
         do {
             let groups = try await store.singleMaterialProgress()
@@ -466,10 +475,6 @@ struct GuitarDraftLibraryView: View {
             }
             guard !Task.isCancelled else { return }
             progress = groups.map { GuitarMaterialProgress(material: $0.key, versions: $0.value) }
-                .sorted {
-                    let order = $0.material.name.localizedStandardCompare($1.material.name)
-                    return order == .orderedSame ? $0.material.sourceDigest < $1.material.sourceDigest : order == .orderedAscending
-                }
             documents = others
         } catch { message = error.localizedDescription }
     }

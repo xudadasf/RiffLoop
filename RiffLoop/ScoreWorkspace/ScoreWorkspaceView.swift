@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 @MainActor
 final class ScoreWorkspaceModel: ObservableObject {
     @Published private(set) var files: [URL] = []
+    @Published private(set) var displayNames: [URL: String] = [:]
     @Published private(set) var progressByFile: [URL: GuitarMaterialProgress] = [:]
     @Published private(set) var isWorking = false
     @Published var message: String?
@@ -22,14 +23,24 @@ final class ScoreWorkspaceModel: ObservableObject {
         let request = refreshNumber
         do {
             let current = try await store.files()
+            var digests: [URL: String] = [:]
+            let labels = await ScoreMaterialNames.shared.displayNames(for: current) { url in
+                let hash = try await ScoreRegionsStore(source: url).materialDigest()
+                digests[url] = hash
+                return hash
+            }
             guard request == refreshNumber, !Task.isCancelled else { return }
-            files = current
+            displayNames = labels
+            files = ScoreMaterialNames.sorted(current, by: labels)
             let groups = try await drafts.singleMaterialProgress()
             let names = Set(groups.keys.map(\.name))
             var progress: [URL: GuitarMaterialProgress] = [:]
             for url in current where names.contains(url.lastPathComponent) {
                 guard request == refreshNumber, !Task.isCancelled else { return }
-                guard let digest = try? await ScoreRegionsStore(source: url).materialDigest() else { continue }
+                let digest: String
+                if let cached = digests[url] { digest = cached }
+                else if let hash = try? await ScoreRegionsStore(source: url).materialDigest() { digest = hash }
+                else { continue }
                 let material = ScoreSequenceMaterial(name: url.lastPathComponent, sourceDigest: digest)
                 if let versions = groups[material] {
                     progress[url] = GuitarMaterialProgress(material: material, versions: versions)
@@ -50,6 +61,14 @@ final class ScoreWorkspaceModel: ObservableObject {
         do { try await removal.remove(from: drafts) }
         catch { message = "删除进度失败：\(error.localizedDescription)" }
         await refresh()
+    }
+
+    func beginRename(_ url: URL) async -> ScoreMaterialNames.Edit? {
+        guard !isWorking else { return nil }
+        isWorking = true
+        defer { isWorking = false }
+        do { return try await ScoreMaterialNames.shared.beginEdit(url) }
+        catch { message = "读取素材失败：\(error.localizedDescription)"; return nil }
     }
 
     func importFiles(_ urls: [URL]) async {
@@ -114,6 +133,9 @@ final class ScoreWorkspaceModel: ObservableObject {
 /// A separate workspace; it never changes an imported source or a practice project.
 struct ScoreWorkspaceView: View {
     @StateObject private var model = ScoreWorkspaceModel()
+    @ObservedObject private var materialNames = ScoreMaterialNames.shared
+    @State private var editingName: ScoreMaterialNames.Edit?
+    @State private var nameInput = ""
     @State private var isImporterPresented = false
     @State private var selectedPhotos: [PhotosPickerItem] = []
     @State private var filePendingDeletion: URL?
@@ -123,9 +145,9 @@ struct ScoreWorkspaceView: View {
 
     var body: some View {
         List {
-            Section("素材（按名称排列）") {
+            Section("素材") {
                 if model.files.isEmpty {
-                    Text("还没有素材，请先从文件或照片中导入。")
+                    Text("暂无素材")
                         .foregroundStyle(.secondary)
                 }
                 ForEach(model.files, id: \.path) { url in
@@ -135,7 +157,7 @@ struct ScoreWorkspaceView: View {
                         } label: {
                             HStack(spacing: 10) {
                                 ScoreMaterialThumbnailView(url: url)
-                                Text(url.lastPathComponent)
+                                Text(model.displayNames[url] ?? url.lastPathComponent)
                                     .lineLimit(2)
                                     .truncationMode(.middle)
                                     .multilineTextAlignment(.leading)
@@ -145,6 +167,17 @@ struct ScoreWorkspaceView: View {
                             .contentShape(Rectangle())
                         }
                         .accessibilityIdentifier("workspace.open.\(url.lastPathComponent)")
+                        Button {
+                            Task {
+                                guard let edit = await model.beginRename(url) else { return }
+                                nameInput = edit.previousName ?? ""
+                                editingName = edit
+                            }
+                        } label: {
+                            Image(systemName: "pencil").frame(width: 44, height: 44).contentShape(Rectangle())
+                        }
+                        .accessibilityLabel("修改素材名称")
+                        .accessibilityIdentifier("workspace.rename.\(url.lastPathComponent)")
                         Button { materialToFrame = url } label: {
                             Image(systemName: "crop").frame(width: 44, height: 44).contentShape(Rectangle())
                         }
@@ -190,7 +223,7 @@ struct ScoreWorkspaceView: View {
         .confirmGuitarProgressRemoval($progressPendingDeletion) { removal in
             Task { await model.removeProgress(removal) }
         }
-        .task { await model.refresh() }
+        .task(id: materialNames.revision) { await model.refresh() }
         .onChange(of: selectedPhotos) { _, items in
             guard !items.isEmpty else { return }
             selectedPhotos = []
@@ -212,6 +245,19 @@ struct ScoreWorkspaceView: View {
                 }
             }
         }
+        .alert("修改素材名称", isPresented: Binding(
+            get: { editingName != nil },
+            set: { if !$0 { editingName = nil } }
+        ), presenting: editingName) { edit in
+            TextField(edit.material.name, text: $nameInput)
+                .accessibilityIdentifier("workspace.renameInput")
+            Button("保存") {
+                do { try materialNames.save(nameInput, for: edit) }
+                catch { model.message = error.localizedDescription }
+            }
+            .accessibilityIdentifier("workspace.confirmRename")
+            Button("取消", role: .cancel) {}
+        }
         .alert("删除素材副本？", isPresented: Binding(
             get: { filePendingDeletion != nil },
             set: { if !$0 { filePendingDeletion = nil } }
@@ -222,7 +268,7 @@ struct ScoreWorkspaceView: View {
             .accessibilityIdentifier("workspace.confirmDelete")
             Button("取消", role: .cancel) {}
         } message: { url in
-            Text("删除「\(url.lastPathComponent)」的素材副本及识别框？原文件、已保存草稿及导出的 GP 都会保留。")
+            Text("删除「\(model.displayNames[url] ?? url.lastPathComponent)」的素材副本及识别框？原文件、已保存草稿及导出的 GP 都会保留。")
         }
         .alert("识别与编辑", isPresented: Binding(
             get: { model.message != nil },

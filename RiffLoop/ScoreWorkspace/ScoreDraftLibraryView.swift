@@ -23,8 +23,7 @@ struct ScoreDraftLibraryView: View {
     var body: some View {
         List {
             Section {
-                Text("新建六线谱草稿，逐小节编辑音符、休止、附点、三连音和同拍多弦。保存后可生成 GP 副本并进入练习。")
-                Text("当前支持标准定弦、4/4。图片识别、已有 GP 的编辑及延音、滑音等技巧尚未接入。")
+                Text("旧版节奏草稿采用标准定弦和 4/4 拍。")
                     .font(.callout).foregroundStyle(.secondary)
                 Button("新建草稿", systemImage: "plus") { create() }
                     .accessibilityIdentifier("draft.new")

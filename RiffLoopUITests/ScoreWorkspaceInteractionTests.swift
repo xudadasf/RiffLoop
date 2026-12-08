@@ -26,17 +26,17 @@ final class ScoreWorkspaceInteractionTests: XCTestCase {
         XCTAssertTrue(app.navigationBars["识别与编辑"].waitForExistence(timeout: 20))
     }
 
-    func testSingleMaterialProgressCanBeResumedCancelledAndDeletedWithoutRemovingMaterial() {
+    func testRenamedMaterialKeepsItsOriginalAndProgressThroughRelaunchAndProgressDeletion() {
         let id = UUID()
         let first = "UI删除A-照片-\(id.uuidString).png"
         let second = "UI删除B-照片-\(id.uuidString).png"
         launch(id: id, withProgress: true)
-        let remove = app.buttons["workspace.deleteProgress.\(first)"]
-        let open = app.buttons["workspace.open.\(first)"]
+        var remove: XCUIElement { app.buttons["workspace.deleteProgress.\(first)"] }
+        var open: XCUIElement { app.buttons["workspace.open.\(first)"] }
         XCTAssertTrue(remove.waitForExistence(timeout: 10))
         XCTAssertGreaterThanOrEqual(remove.frame.height, 44)
         remove.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.5)).tap()
-        let confirm = app.alerts.buttons["删除"]
+        var confirm: XCUIElement { app.alerts.buttons["删除"] }
         XCTAssertTrue(confirm.waitForExistence(timeout: 5))
         XCTAssertTrue(app.alerts.staticTexts.containing(NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@",
             first, "2 份历史版本")).firstMatch.exists)
@@ -44,9 +44,39 @@ final class ScoreWorkspaceInteractionTests: XCTestCase {
         app.alerts.buttons["取消"].tap()
         XCTAssertTrue(confirm.waitForNonExistence(timeout: 5))
 
+        let rename = app.buttons["workspace.rename.\(first)"]
+        XCTAssertGreaterThanOrEqual(rename.frame.height, 44)
+        rename.tap()
+        let renameAlert = app.alerts["修改素材名称"]
+        let input = renameAlert.textFields.firstMatch
+        XCTAssertTrue(input.waitForExistence(timeout: 5))
+        input.tap()
+        input.typeText("Cancelled")
+        renameAlert.buttons["取消"].tap()
+        XCTAssertTrue(renameAlert.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(open.label, first)
+
+        rename.tap()
+        XCTAssertTrue(input.waitForExistence(timeout: 5))
+        let alias = "Etude 139"
+        input.tap()
+        input.typeText(alias)
+        renameAlert.buttons["保存"].tap()
+        let showsAlias = NSPredicate(format: "label CONTAINS %@", alias)
+        let renamedRow = NSPredicate(format: "label == %@", alias)
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: renamedRow, object: open)],
+                                      timeout: 8), .completed)
+        XCTAssertEqual(app.buttons["workspace.open.\(second)"].label, second)
+
+        app.terminate()
+        launch(id: id, withProgress: true)
+        XCTAssertTrue(open.waitForExistence(timeout: 10))
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: renamedRow, object: open)],
+                                      timeout: 8), .completed)
         app.buttons["电吉他草稿"].tap()
         let active = app.buttons["progress.open.\(id.uuidString)"]
         XCTAssertTrue(active.waitForExistence(timeout: 10))
+        XCTAssertTrue(active.label.contains(alias))
         let expand = app.buttons["历史版本（2）"].firstMatch
         XCTAssertTrue(expand.waitForExistence(timeout: 5))
         expand.tap()
@@ -54,6 +84,7 @@ final class ScoreWorkspaceInteractionTests: XCTestCase {
         XCTAssertTrue(older.waitForExistence(timeout: 5))
         older.tap()
         XCTAssertTrue(app.alerts["删除历史版本？"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.alerts.staticTexts.containing(showsAlias).firstMatch.exists)
         confirm.tap()
         XCTAssertTrue(app.buttons["历史版本（1）"].firstMatch.waitForExistence(timeout: 10))
         XCTAssertTrue(active.exists)
@@ -63,11 +94,14 @@ final class ScoreWorkspaceInteractionTests: XCTestCase {
         open.tap()
         XCTAssertTrue(app.webViews.staticTexts["17"].firstMatch.waitForExistence(timeout: 25),
                       "Opening the material must resume its latest corrections directly")
+        app.webViews.descendants(matching: .any).matching(identifier: "原图").firstMatch.tap()
+        XCTAssertTrue(app.webViews.staticTexts["第 1 页 · 识别框 1"].firstMatch.waitForExistence(timeout: 10))
         app.webViews.buttons["返回"].firstMatch.tap()
         XCTAssertTrue(remove.waitForExistence(timeout: 10))
         remove.tap()
         XCTAssertTrue(confirm.waitForExistence(timeout: 5))
-        XCTAssertTrue(app.alerts.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "1 份历史版本")).firstMatch.exists)
+        XCTAssertTrue(app.alerts.staticTexts.containing(NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@",
+            alias, "1 份历史版本")).firstMatch.exists)
         confirm.tap()
         XCTAssertTrue(remove.waitForNonExistence(timeout: 10))
         XCTAssertTrue(open.exists)
