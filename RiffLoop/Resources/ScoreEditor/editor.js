@@ -83,6 +83,7 @@ function render(reveal=false){if(!session)return;session.clamp();const d=session
   $('undo').disabled=!session.undoStack.length||busy;$('redo').disabled=!session.redoStack.length||busy;
   const moved=!existingGP&&!editsPublishedGP&&JSON.stringify(cursorPosition())!==savedPosition;
   $('save').textContent=session.dirty||!savedHere||moved?(existingGP||editsPublishedGP?'保存':'保存进度'):'已保存';$('prev').disabled=session.bar===0;$('next').disabled=session.bar===d.bars.length-1;
+  $('review').hidden=!!existingGP||!reviewTargets().length;
   const choice=$('barChoice');
   if(barMenuRevision!==session.revision){
     while(choice.options.length>d.bars.length)choice.remove(choice.options.length-1);
@@ -291,7 +292,19 @@ function setSelecting(on){
   render();
 }
 $('selectMode').onclick=()=>setSelecting(true);$('editMode').onclick=()=>setSelecting(false);
-$('review').onclick=()=>perform(()=>session.change(()=>{if(session.noteRange){session.targets('note').forEach(n=>{if(n.fret!=null)n.review=[];});return;}for(const bar of session.draft.bars.slice(session.firstBar,session.lastBar+1)){if(session.anchor?.wholeBars||!session.anchor)bar.review=[];}(session.anchor?session.selectedBeats:session.currentBar.beats).forEach(b=>{b.review=[];b.notes.forEach(n=>{if(n.fret!=null)n.review=[];});});}));
+function reviewTargets(){
+  const notes=session.noteRange?session.targets('note'):[];
+  const targets=[];
+  if(!session.noteRange){
+    if(!session.anchor||session.anchor.wholeBars)targets.push(...session.draft.bars.slice(session.firstBar,session.lastBar+1));
+    for(const beat of session.anchor?session.selectedBeats:session.currentBar.beats){
+      targets.push(beat);
+      notes.push(...beat.notes);
+    }
+  }
+  return targets.concat(notes.filter(n=>n.fret!=null)).filter(item=>item.review?.length);
+}
+$('review').onclick=()=>perform(()=>session.change(()=>reviewTargets().forEach(item=>item.review=[])));
 
 $('copyBeat').onclick=()=>perform(()=>{session.copy('beat');if(session.noteRange)selecting=false;});$('pasteBeat').onclick=()=>perform(()=>session.paste());
 for(const value of [7,8,9,'erase',4,5,6,'shorter',1,2,3,'longer',0,'dot','alt','shift']){
@@ -300,7 +313,7 @@ for(const value of [7,8,9,'erase',4,5,6,'shorter',1,2,3,'longer',0,'dot','alt','
   const b=button(spec[0],spec[1],$('keypad'));b.id={erase:'deleteNote',shorter:'shorter',longer:'longer',dot:'dotKey',alt:'altKey',shift:'shiftKey'}[value];
   if(spec[2]){b.setAttribute('aria-label',spec[0]);b.title=spec[0];b.replaceChildren(icon(spec[2]));}else if(value==='dot')b.textContent='.';
 }
-for(const [id,name] of [['selectMode','mouse-pointer-2'],['editMode','pencil'],['copyBeat','copy'],['pasteBeat','clipboard-paste']])decorated($(id),$(id).textContent,name);
+for(const [id,name] of [['selectMode','mouse-pointer-2'],['editMode','pencil'],['bars','measure'],['keypadToggle','keypad'],['copyBeat','copy'],['pasteBeat','clipboard-paste']])decorated($(id),$(id).textContent,name);
 $('panel').addEventListener('cancel',event=>{
   if(!session){event.preventDefault();send('close');}
 });
@@ -313,7 +326,16 @@ $('bars').onclick=()=>{
   for(const [label,before] of [['在本小节前插入',true],['在本小节后插入',false]]){
     button(session.anchor?.wholeBars?label.replace('本小节','选区'):label,()=>{try{session.insertEmptyBars(Number(count.value),before);$('panel').close();}catch(e){error.textContent=e.message;}},$('panelBody'));
   }
-  if(existingGP){text('所有音轨将同步插入空白小节。');return;}
+  if(existingGP){
+    const range=session.anchor?.wholeBars;
+    const first=range?session.firstBar:session.bar,last=range?session.lastBar:session.bar;
+    heading('删除小节');
+    text('插入和删除会同步修改所有音轨。删除范围为第 '+(first+1)+(first===last?'':'–'+(last+1))+' 小节，可撤销。');
+    const remove=button(range?'删除所选小节':'删除本小节',()=>{session.deleteBar();$('panel').close();},$('panelBody'));
+    remove.disabled=last-first+1===session.draft.bars.length;
+    if(remove.disabled)text('请至少保留一个小节。');
+    return;
+  }
   heading('小节与复制');
   for(const [label,fn] of [['后插小节',()=>session.insertBar()],[session.anchor?.wholeBars?'删除所选小节':'删除本小节',()=>{session.deleteBar();$('panel').close();}],[session.anchor?'复制选区':'复制本拍位',()=>session.copy('beat')],...(session.anchor?.wholeBars?[]:[['复制本小节',()=>session.copy('bar')]]),['粘贴到后面',()=>{session.paste();$('panel').close();}]])button(label,()=>{fn();if($('panel').open)$('panel').close();},$('panelBody'));
   const bars=session.anchor?.wholeBars?session.draft.bars.slice(session.firstBar,session.lastBar+1):[session.currentBar];

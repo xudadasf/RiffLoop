@@ -29,6 +29,7 @@ dialog{width:min(760px,94vw);max-height:85dvh;border:0;border-radius:16px;backgr
 
 @font-face{font-family:EditorMusic;src:url('../GpWeb/font/Bravura.woff2') format('woff2');font-display:swap}
 .toolIcon{width:24px;height:24px;filter:invert(1);pointer-events:none}.musicSymbol{display:block;width:32px;height:32px;flex:none}
+.sidebar button[hidden]{display:none}
 .sidebar button{display:flex;flex-direction:column;justify-content:center;align-items:center;gap:3px}.sidebar button:first-of-type{background:transparent}.sidebar button[aria-pressed=true]{background:#805337}.sidebar{gap:7px}
 .editDock{left:266px;right:274px;padding:8px;bottom:16px}.rightDock{width:246px}.navigator{width:168px}
 #toolStrip{display:grid;grid-template-columns:repeat(auto-fill,minmax(48px,1fr));gap:4px;height:clamp(56px,15dvh,104px);overflow-y:auto;overscroll-behavior-y:contain;scrollbar-width:thin;padding:0 2px 8px;align-content:start;touch-action:pan-y}

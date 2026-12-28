@@ -267,6 +267,7 @@ class Session {
     this.change(d=>{
       const first=this.anchor?.wholeBars?this.firstBar:this.bar;
       const last=this.anchor?.wholeBars?this.lastBar:this.bar;
+      if(last-first+1===d.bars.length&&this.currentBar.origin!==undefined)throw Error('请至少保留一个小节。');
       d.bars.splice(first,last-first+1);
       if(!d.bars.length){
         const empty=bar();

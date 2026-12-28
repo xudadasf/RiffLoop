@@ -102,6 +102,11 @@ await reviewPage.evaluate(({draft,schema})=>loadGuitarDraft(draft,schema),{draft
 assert.deepEqual(await reviewPage.evaluate(()=>[session.bar,session.beat,session.string]),[0,1,3]);
 assert.equal(await reviewPage.locator('#status').textContent(),'','Review flags do not create a permanent instruction banner');
 assert.equal(await reviewPage.locator('#status').evaluate(el=>el.getBoundingClientRect().height),0);
+await reviewPage.locator('#review').tap();
+assert.equal(await reviewPage.locator('#review').isVisible(),false);
+assert.deepEqual(await reviewPage.evaluate(()=>session.currentBar.review),[]);
+await reviewPage.locator('#undo').tap();
+assert.equal(await reviewPage.locator('#review').isVisible(),true);
 await reviewPage.locator('#source').click();
 const currentToken=()=>reviewPage.evaluate(()=>requests.filter(m=>m.action==='source').at(-1).token);
 const firstToken=await currentToken();
@@ -470,6 +475,27 @@ await gpPage.waitForFunction(()=>messages.some(m=>m.action==='close'),{},{timeou
 await gpPage.evaluate(({schema,draft})=>loadExistingGuitarGP(btoa(String.fromCharCode(...fixtureGP)),schema,draft),{schema,draft:reviewDraft});
 await gpPage.getByRole('button',{name:'Electric Guitar · 声部 1',exact:true}).tap();
 await gpPage.locator('.scoreTarget[data-bar="11"]').first().waitFor();
+assert.equal(await gpPage.locator('#review').isVisible(),false);
+for(const id of ['bars','keypadToggle']){
+  await gpPage.locator('#'+id+' img').evaluate(img=>img.decode());
+}
+await gpPage.locator('#keypadToggle').tap();
+assert.equal(await gpPage.locator('#keypad').isVisible(),false);
+await gpPage.locator('#keypadToggle').tap();
+await gpPage.locator('#bars').tap();
+await gpPage.getByRole('button',{name:'删除本小节',exact:true}).tap();
+assert.equal(await gpPage.evaluate(()=>GuitarGP.open(GuitarGP.save(existingGP,session.draft),schema).score.masterBars.length),11);
+await gpPage.locator('#undo').tap();
+await gpPage.evaluate(()=>{session.selectBars(0,11);render();});
+await gpPage.locator('#bars').tap();
+assert.equal(await gpPage.getByRole('button',{name:'删除所选小节'}).isDisabled(),true);
+await gpPage.locator('#panelClose').tap();
+await gpPage.evaluate(()=>{session.selectBars(1,3);render();});
+await gpPage.locator('#bars').tap();
+await gpPage.getByRole('button',{name:'删除所选小节'}).tap();
+assert.equal(await gpPage.evaluate(()=>session.draft.bars.length),9);
+await gpPage.locator('#undo').tap();
+await gpPage.evaluate(()=>{session.clearSelection();session.bar=0;render();});
 await gpPage.locator('#bars').tap();
 await gpPage.getByRole('button',{name:'在本小节后插入'}).tap();
 assert.equal(await gpPage.evaluate(()=>GuitarGP.open(GuitarGP.save(existingGP,session.draft),schema).score.masterBars.length),13);

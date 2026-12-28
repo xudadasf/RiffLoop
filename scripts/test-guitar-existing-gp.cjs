@@ -104,6 +104,30 @@ async function main() {
       const timeline=score(timed.save()).masterBars;
       if(timeline.map(b=>b.timeSignatureNumerator).join()!=='4,3,3,3'||
         timeline[3].tempoAutomations[0]?.value!==117)throw Error('Meter or tempo shifted');
+      const cut=open(expanded);
+      cut.editor.selectBars(0,1);
+      cut.editor.deleteBar();
+      const shortened=score(cut.save());
+      for(const t of shortened.tracks){
+        const bars=t.staves[0].bars;
+        if(bars.length!==2||bars[0].voices[0].beats[0].notes[0].fret!==7)throw Error('Misaligned deletion');
+      }
+      cut.editor.undo();
+      if(cut.save()!==expanded)throw Error('Delete undo changed GP');
+      cut.editor.redo();
+      cut.editor.bar=1;
+      cut.editor.deleteBar();
+      if(open(cut.save()).editor.draft.bars.length!==1)throw Error('Last bar deletion failed');
+      const replace=open(timed.save());
+      replace.editor.bar=1;
+      replace.editor.deleteBar();
+      replace.editor.bar=2;
+      replace.editor.insertEmptyBars(1);
+      const shifted=score(replace.save()).masterBars;
+      if(shifted[2].tempoAutomations[0]?.value!==117||shifted[3].tempoAutomations.length)throw Error('Equal-length edit misplaced tempo');
+      replace.editor.bar=2;
+      replace.editor.deleteBar();
+      if(score(replace.save()).masterBars.some(b=>b.tempoAutomations.some(t=>t.value===117)))throw Error('Deleted tempo survived');
       const editing = open(shared);
       editing.editor.setFret(12);
       editing.editor.string=2;

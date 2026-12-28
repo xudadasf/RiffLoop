@@ -151,8 +151,11 @@ const GuitarGP=(()=>{
   const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
   function structural(d){return {...d,bars:d.bars.map(b=>({...b,beats:[]}))};}
   function check(session,d){
-    if(!same(structural(session.draft),structural({...d,bars:d.bars.filter(b=>b.origin!=null)})))
-      throw Error('整谱编辑须保留原有小节及全局设置。');
+    const kept=d.bars.filter(b=>b.origin!=null);
+    const original=kept.map(b=>session.draft.bars[b.origin]);
+    if(!d.bars.length||kept.some((b,i)=>!original[i]||(i&&b.origin<=kept[i-1].origin))||
+       !same(structural({...session.draft,bars:original}),structural({...d,bars:kept})))
+      throw Error('整谱编辑须保留原有小节的顺序及全局设置。');
   }
   function canonical(d,schema,staff){
     const score=GuitarDraftCore.makeScore(alphaTab,d,schema,false,true,staff);
@@ -209,13 +212,15 @@ const GuitarGP=(()=>{
       setText(master,'Bars',refs.join(' '));
       masters.push(master);
     }
-    if(masters.length!==src.master.length){
+    if(masters.length!==src.master.length||masters.some((m,i)=>m!==src.master[i])){
       for(const n of src.root.querySelectorAll('Automation > Bar')){
         const index=Number(n.textContent);
         // Keep initial playback settings at the start, but move pedal events with their notes.
         const initial=index===0&&Number(child(n.parentNode,'Position')?.textContent||0)===0&&
           child(n.parentNode,'Type')?.textContent!=='SustainPedal';
-        if(!initial&&positions[index]!=null)n.textContent=String(positions[index]);
+        if(initial||!src.master[index])continue;
+        if(positions[index]==null)n.parentNode.remove();
+        else n.textContent=String(positions[index]);
       }
       child(src.root,'MasterBars').replaceChildren(...masters);
     }
