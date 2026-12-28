@@ -77,6 +77,33 @@ async function main() {
       extra.textContent = 'keep';
       attached.append(extra);
       const shared = GuitarArchive.replace(two,new XMLSerializer().serializeToString(doc));
+      const extended = open(shared);
+      extended.editor.insertEmptyBars(2,true);
+      extended.editor.undo();
+      if(extended.save()!==shared)throw Error('Insert undo changed GP');
+      extended.editor.redo();
+      extended.editor.setFret(5);
+      extended.editor.bar=2;
+      extended.editor.insertEmptyBars(1);
+      const expanded=extended.save();
+      for(const track of score(expanded).tracks){
+        const bars=track.staves[0].bars;
+        const frets=bars.map(bar=>bar.voices[0].beats[0]?.notes[0]?.fret??null);
+        if(JSON.stringify(frets)!==JSON.stringify([track.index===0?5:null,null,7,null]))throw Error('Misaligned track '+frets);
+      }
+      const reopened=open(expanded);
+      reopened.editor.bar=2;
+      reopened.editor.setFret(9);
+      if(score(reopened.save()).tracks[0].staves[0].bars[2].voices[0].beats[0].notes[0].fret!==9)throw Error('Re-edit failed');
+      const mixed=draft([note]);
+      mixed.bars.push({...GuitarEdit.bar(),numerator:3,denominator:4,tempo:117,
+        beats:[GuitarEdit.beat(4),GuitarEdit.beat(4),GuitarEdit.beat(4)]});
+      const timed=open(encode(mixed));
+      timed.editor.bar=1;
+      timed.editor.insertEmptyBars(2,true);
+      const timeline=score(timed.save()).masterBars;
+      if(timeline.map(b=>b.timeSignatureNumerator).join()!=='4,3,3,3'||
+        timeline[3].tempoAutomations[0]?.value!==117)throw Error('Meter or tempo shifted');
       const editing = open(shared);
       editing.editor.setFret(12);
       editing.editor.string=2;

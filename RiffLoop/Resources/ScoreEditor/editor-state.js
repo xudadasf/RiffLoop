@@ -259,7 +259,7 @@ class Session {
     if(this.draft.bars.length+count>512)throw Error('插入后超过 512 小节，请减少数量。');
     this.change(d=>{this.bar=before?this.firstBar:this.lastBar;this.clearSelection();const current=this.currentBar,numerator=current.numerator??d.numerator,denominator=current.denominator??d.denominator;
       const inserted=Array.from({length:count},()=>{const b=bar();b.numerator=numerator;b.denominator=denominator;
-        b.beats=Array.from({length:numerator},()=>beat(denominator));if(current.tempo)b.tempo=current.tempo;return b;});
+        b.beats=Array.from({length:numerator},()=>beat(denominator));if(current.origin!==undefined)b.origin=null;else if(current.tempo)b.tempo=current.tempo;return b;});
       const at=this.bar+(before?0:1);d.bars.splice(at,0,...inserted);this.bar=at;this.beat=0;
     });
   }

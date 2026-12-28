@@ -351,8 +351,11 @@ const beforeTouch=await page.evaluate(()=>[session.bar,session.beat,session.stri
 await touch.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:hit.x+15,y:hit.y+hit.height/2}]});
 assert.deepEqual(await page.evaluate(()=>[session.bar,session.beat,session.string]),beforeTouch,'Finger-down is not selection');
 for(let step=1;step<=6;step++)await touch.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:hit.x+15,y:hit.y+hit.height/2-step*18}]});
+// Pause before lifting the finger so a fling cannot consume the next tap.
+await page.waitForTimeout(180);
 await touch.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
-await page.waitForTimeout(350);assert.deepEqual(await page.evaluate(()=>[session.bar,session.beat,session.string]),beforeTouch,'Scroll must not pick or extend notes');
+await page.waitForTimeout(350);
+assert.deepEqual(await page.evaluate(()=>[session.bar,session.beat,session.string]),beforeTouch,'Scroll must not pick or extend notes');
 assert.ok(await page.locator('#scoreViewport').evaluate(e=>e.scrollTop)>40,'Touch scroll moved the page');
 await page.locator('#scoreViewport').evaluate(e=>e.scrollTop=600);
 const scrolled=await page.locator('#scoreViewport').evaluate(e=>e.scrollTop);
@@ -361,10 +364,12 @@ assert.equal(await page.locator('#scoreViewport').evaluate(e=>e.scrollTop),scrol
 // A musician can scroll elsewhere while the cursor remains on the previous
 // line. Adding, removing or undoing a technique must preserve that viewport.
 await page.locator('#techniques').tap();
+assert.equal(await page.locator('#techniques').getAttribute('aria-selected'),'true');
 const palm=page.getByRole('button',{name:'掌根闷音 P.M.',exact:true});
-for(const action of [()=>activateTool(palm,'tap'),()=>activateTool(palm,'tap'),()=>page.locator('#undo').tap()]){
+for(const [action,muted] of [[()=>activateTool(palm,'tap'),true],[()=>activateTool(palm,'tap'),false],[()=>page.locator('#undo').tap(),true]]){
   const selected=await page.evaluate(()=>[session.bar,session.beat,session.string]);
   await action();
+  assert.equal(await page.evaluate(()=>Boolean(session.targets('note')[0].effects.isPalmMute)),muted);
   await page.waitForFunction(()=>scoreEditor.barRects.length===session.draft.bars.length);
   assert.equal(await page.locator('#scoreViewport').evaluate(e=>e.scrollTop),scrolled,'Technique edits preserve the visible score position');
   assert.deepEqual(await page.evaluate(()=>[session.bar,session.beat,session.string]),selected);
@@ -465,6 +470,11 @@ await gpPage.waitForFunction(()=>messages.some(m=>m.action==='close'),{},{timeou
 await gpPage.evaluate(({schema,draft})=>loadExistingGuitarGP(btoa(String.fromCharCode(...fixtureGP)),schema,draft),{schema,draft:reviewDraft});
 await gpPage.getByRole('button',{name:'Electric Guitar · 声部 1',exact:true}).tap();
 await gpPage.locator('.scoreTarget[data-bar="11"]').first().waitFor();
+await gpPage.locator('#bars').tap();
+await gpPage.getByRole('button',{name:'在本小节后插入'}).tap();
+assert.equal(await gpPage.evaluate(()=>GuitarGP.open(GuitarGP.save(existingGP,session.draft),schema).score.masterBars.length),13);
+await gpPage.locator('#undo').tap();
+assert.equal(await gpPage.evaluate(()=>session.draft.bars.length),12);
 await gpPage.locator('#source').tap();
 assert.equal(await gpPage.locator('#sourceLabel').textContent(),'此小节没有对应原图');
 await gpPage.locator('#sourcePage').tap();

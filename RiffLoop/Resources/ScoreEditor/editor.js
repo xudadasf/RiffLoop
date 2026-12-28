@@ -28,7 +28,7 @@ const reference = new GuitarSourceReference(send, ({open,label,image,token,width
   }else figure.setAttribute('aria-label','当前识别区域的原谱');
 });
 window.guitarSourceReply=result=>reference.receive(result);
-function currentSource(){return existingGP?existingGP.sources?.[session.bar]:session.currentBar.source;}
+function currentSource(){return existingGP?existingGP.sources?.[session.currentBar.origin]:session.currentBar.source;}
 function pageSource(){
   if(currentSource())return currentSource();
   // Inserted bars have no crop. Open the nearest source for a whole-page review only.
@@ -36,7 +36,7 @@ function pageSource(){
   if(existingGP&&!existingGP.hasSources)return existingGP.pageSource;
   for(let distance=1;distance<bars.length;distance++){
     for(const i of [session.bar-distance,session.bar+distance]){
-      const source=existingGP?sources?.[i]:bars[i]?.source;
+      const source=existingGP?sources?.[bars[i]?.origin]:bars[i]?.source;
       if(source)return source;
     }
   }
@@ -170,7 +170,7 @@ window.loadExistingGuitarGP=(encoded,techniques,referenceDraft=null)=>{
       existingGP.pageSource=referenceDraft.bars.find(bar=>bar.source)?.source;
     }
     $('panel').close();$('panelClose').textContent='完成';loadGuitarDraft(existingGP.draft,techniques);
-    $('settings').disabled=true;$('bars').disabled=true;
+    $('settings').disabled=true;
     $('selection').title=option.label;
     if(pendingFont){loadEditorSoundFont(pendingFont);pendingFont=null;}
   }
@@ -313,6 +313,7 @@ $('bars').onclick=()=>{
   for(const [label,before] of [['在本小节前插入',true],['在本小节后插入',false]]){
     button(session.anchor?.wholeBars?label.replace('本小节','选区'):label,()=>{try{session.insertEmptyBars(Number(count.value),before);$('panel').close();}catch(e){error.textContent=e.message;}},$('panelBody'));
   }
+  if(existingGP){text('所有音轨将同步插入空白小节。');return;}
   heading('小节与复制');
   for(const [label,fn] of [['后插小节',()=>session.insertBar()],[session.anchor?.wholeBars?'删除所选小节':'删除本小节',()=>{session.deleteBar();$('panel').close();}],[session.anchor?'复制选区':'复制本拍位',()=>session.copy('beat')],...(session.anchor?.wholeBars?[]:[['复制本小节',()=>session.copy('bar')]]),['粘贴到后面',()=>{session.paste();$('panel').close();}]])button(label,()=>{fn();if($('panel').open)$('panel').close();},$('panelBody'));
   const bars=session.anchor?.wholeBars?session.draft.bars.slice(session.firstBar,session.lastBar+1):[session.currentBar];

@@ -9,7 +9,7 @@ function ticks(beat){
 }
 function barTiming(draft, index, sourceStaff) {
   const bar = draft.bars[index];
-  const master = sourceStaff?.bars[index]?.masterBar;
+  const master = sourceStaff?.bars[bar.origin===undefined?index:bar.origin]?.masterBar;
   const meter = (bar.numerator ?? draft.numerator) * 3840 / (bar.denominator ?? draft.denominator);
   const length = master?.isAnacrusis ? master.calculateDuration() : meter;
   const first = bar.beats[0];

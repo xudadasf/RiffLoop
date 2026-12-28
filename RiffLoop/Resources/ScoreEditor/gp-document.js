@@ -151,7 +151,8 @@ const GuitarGP=(()=>{
   const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
   function structural(d){return {...d,bars:d.bars.map(b=>({...b,beats:[]}))};}
   function check(session,d){
-    if(!same(structural(session.draft),structural(d)))throw Error('整谱编辑保留原有小节结构和全局设置，可在小节内编辑拍位与音符。');
+    if(!same(structural(session.draft),structural({...d,bars:d.bars.filter(b=>b.origin!=null)})))
+      throw Error('整谱编辑须保留原有小节及全局设置。');
   }
   function canonical(d,schema,staff){
     const score=GuitarDraftCore.makeScore(alphaTab,d,schema,false,true,staff);
@@ -173,7 +174,51 @@ const GuitarGP=(()=>{
     }
     GuitarDraftCore.validateLinks(d.bars.flatMap(b=>b.beats));
     const src=xmlTables(file.xml),old=canonical(base,file.schema,option.staff),fresh=canonical(d,file.schema,option.staff);
-    const rhythmCache=new Map(),changed=[];
+    // Keep src.master in original order until all beat and paste references resolve.
+    const masters=[],positions=[],rhythmCache=new Map(),changed=[];
+    for(const [i,bar] of d.bars.entries()){
+      if(bar.origin!=null){
+        positions[bar.origin]=i;
+        masters.push(src.master[bar.origin]);
+        continue;
+      }
+      const master=src.doc.createElement('MasterBar');
+      const neighbor=src.master[Math.max(0,positions.length-1)];
+      const key=child(neighbor,'Key');
+      if(key)master.append(key.cloneNode(true));
+      setText(master,'Time',bar.numerator+'/'+bar.denominator);
+      const refs=ids(child(neighbor,'Bars')).map((id,index)=>{
+        const blank=src.Bar.add(src.doc.createElement('Bar'));
+        setText(blank,'Clef',child(src.Bar.get(id),'Clef')?.textContent||'G2');
+        const voices=ids(child(src.Bar.get(id),'Voices')).map(()=>'-1');
+        // GP readers need a real rest for each voice before the edited one.
+        const count=index===slot?voice:1;
+        for(let v=0;v<count;v++){
+          const rest=src.Beat.add(src.doc.createElement('Beat'));
+          const duration=src.Rhythm.add(src.doc.createElement('Rhythm'));
+          setText(duration,'NoteValue','Whole');
+          const ref=src.doc.createElement('Rhythm');
+          ref.setAttribute('ref',duration.getAttribute('id'));rest.append(ref);
+          const silent=src.Voice.add(src.doc.createElement('Voice'));
+          setText(silent,'Beats',rest.getAttribute('id'));
+          voices[v]=silent.getAttribute('id');
+        }
+        setText(blank,'Voices',voices.join(' '));
+        return blank.getAttribute('id');
+      });
+      setText(master,'Bars',refs.join(' '));
+      masters.push(master);
+    }
+    if(masters.length!==src.master.length){
+      for(const n of src.root.querySelectorAll('Automation > Bar')){
+        const index=Number(n.textContent);
+        // Keep initial playback settings at the start, but move pedal events with their notes.
+        const initial=index===0&&Number(child(n.parentNode,'Position')?.textContent||0)===0&&
+          child(n.parentNode,'Type')?.textContent!=='SustainPedal';
+        if(!initial&&positions[index]!=null)n.textContent=String(positions[index]);
+      }
+      child(src.root,'MasterBars').replaceChildren(...masters);
+    }
     function fingerprint(t,b){
       const clean=n=>{const x=n.cloneNode(true);x.removeAttribute('id');return x;};
       const node=clean(b);
@@ -197,12 +242,12 @@ const GuitarGP=(()=>{
     };
     for(const [i,bar] of d.bars.entries()){
       const unchanged=bar.beats.map((b,j)=>equalAt(b,i,j));
-      if(same(bar,base.bars[i])&&unchanged.every(Boolean))continue;
+      if(same(bar,base.bars[bar.origin])&&unchanged.every(Boolean))continue;
       const total=b=>b.beats.reduce((s,x)=>s+GuitarDraftCore.ticks(x),0);
       const length=total(bar),expected=bar.numerator*3840/bar.denominator;
-      if(Math.abs(length-expected)>.01&&Math.abs(length-total(base.bars[i]))>.01)throw Error('第 '+(i+1)+' 小节时值未齐，补齐后再保存。');
-      const origBar=src.barAt(i,slot),originalVoice=src.voiceAt(i,slot,voice);
-      const vb=src.Bar.add(origBar,origBar),vv=src.Voice.add(originalVoice||src.doc.createElement('Voice'),originalVoice),beatRefs=[];
+      if(Math.abs(length-expected)>.01&&(bar.origin==null||Math.abs(length-total(base.bars[bar.origin]))>.01))throw Error('第 '+(i+1)+' 小节时值未齐，补齐后再保存。');
+      const origBar=src.Bar.get(ids(child(masters[i],'Bars'))[slot]),originalVoice=src.voiceAt(bar.origin,slot,voice);
+      const vb=bar.origin==null?origBar:src.Bar.add(origBar,origBar),vv=src.Voice.add(originalVoice||src.doc.createElement('Voice'),originalVoice),beatRefs=[];
       for(const [j,b] of bar.beats.entries()){
         const origin=b.origin,prior=origin&&base.bars[origin[0]]?.beats[origin[1]];
         const original=origin&&src.Beat.get(ids(child(src.voiceAt(origin[0],slot,voice),'Beats'))[origin[1]]);
@@ -229,10 +274,11 @@ const GuitarGP=(()=>{
       changed.push([i,vb.getAttribute('id')]);
     }
     // Repoint master bars only after resolving all source positions (also used by paste).
+    src.master.splice(0,src.master.length,...masters);
     for(const [i,id] of changed){const refs=ids(child(src.master[i],'Bars'));refs[slot]=id;setText(src.master[i],'Bars',refs.join(' '));}
     for(const [i] of changed){
       const pedalTimes=b=>{let offset=0;return b.beats.flatMap(x=>{const pos=offset/(b.numerator*3840/b.denominator);offset+=GuitarDraftCore.ticks(x);return x.effects.sustainPedal?[[pos,x.effects.sustainPedal]]:[];});};
-      const previous=pedalTimes(base.bars[i]),next=pedalTimes(d.bars[i]);if(same(previous,next))continue;
+      const previous=d.bars[i].origin==null?[]:pedalTimes(base.bars[d.bars[i].origin]),next=pedalTimes(d.bars[i]);if(same(previous,next))continue;
       const trackId=ids(child(child(src.root,'MasterTrack'),'Tracks'))[option.track.index];
       const track=src.Track.get(trackId);let autos=child(track,'Automations');
       if(!autos){autos=src.doc.createElement('Automations');track.append(autos);}
@@ -246,6 +292,8 @@ const GuitarGP=(()=>{
     src.reuseOriginalIds();
     const bytes=GuitarArchive.replace(file.bytes,new XMLSerializer().serializeToString(src.doc));
     const reopened=alphaTab.importer.ScoreLoader.loadScoreFromBytes(GuitarArchive.forEditor(bytes),new alphaTab.Settings());
+    if(reopened.tracks.some(t=>t.staves.some(s=>s.bars.length!==d.bars.length)))
+      throw Error('重读后音轨小节数不一致，原谱已保留。');
     const staff=reopened.tracks[option.track.index].staves[option.staff.index];
     for(const [i] of changed){
       const actual=staff.bars[i].voices[voice].beats,expected=d.bars[i].beats.flatMap(GuitarDraftCore.portableBeats);
