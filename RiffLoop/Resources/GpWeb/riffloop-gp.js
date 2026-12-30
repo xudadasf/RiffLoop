@@ -461,6 +461,22 @@
         }
         return reinforcedCount;
     };
+    // Use playback occurrences (including repeats), not the printed bar index.
+    const snappedStartTick = (tick, bars, speed, subdivision, range) => {
+        const bar = bars?.find(b => tick >= b.start && tick < b.end);
+        if (!bar || !(speed > 0)) return tick;
+        const step = 3840 / (bar.masterBar.timeSignatureDenominator * subdivision);
+        const target = Math.min(bar.end, bar.start + Math.round((tick - bar.start) / step) * step);
+        if (target === tick || (target === bar.end && !bar.nextMasterBar)) return tick;
+        if (range && (target < range.startTick || target >= range.endTick)) return tick;
+        const tempo = bar.tempoChanges.findLast(c => c.tick <= Math.min(tick, target))?.tempo;
+        if (!(tempo > 0)) return tick;
+        // Cover two ticks of bookmark drift on fine subdivisions without
+        // crossing 10 ms or a tenth of even the shortest pulse.
+        const pulseWindow = Math.min(step * 0.1, Math.max(2, step * 0.05));
+        const tolerance = Math.min(10 * tempo * speed * 960 / 60000, pulseWindow);
+        return Math.abs(tick - target) <= tolerance ? target : tick;
+    };
     const configureMetronomeEvents = (playerApi) => {
         playerApi.midiLoad.on((midiFile) => {
             if (metronomeSubdivisionFactor !== 1) {
@@ -573,13 +589,16 @@
                 reportState(true, false);
                 return true;
             }
+            const tick = Number(api.tickPosition);
+            const start = deps.alignStart?.(tick) ?? tick;
             if (resetMainBeforePlay) {
                 // WebAudio drops buffered samples on pause. A count-in interrupted
                 // by the user must not keep waiting for those discarded samples.
-                const tick = Number(api.tickPosition);
                 api.stop();
-                if (Number.isFinite(tick)) api.tickPosition = tick;
+                if (Number.isFinite(start)) api.tickPosition = start;
                 resetMainBeforePlay = false;
+            } else if (Number.isFinite(start) && start !== tick) {
+                api.tickPosition = start;
             }
             wantsPlayback = true;
             pauseGeneration += 1;
@@ -707,6 +726,15 @@
     });
     let playbackProgressAt = 0;
     const transport = createTransportController({
+        alignStart: tick => {
+            if (!(metronomeMasterVolume > 0)) return tick;
+            const range = rangeLoopingEnabled ? committedRange : null;
+            const start = requestedSeek?.position ?? tick;
+            if (requestedSeek?.user) return start;
+            if (range && Math.abs(start - range.startTick) <= 2) return range.startTick;
+            return snappedStartTick(start, api.tickCache?.masterBars, api.playbackSpeed,
+                metronomeSubdivisionFactor, range);
+        },
         startCountIn: action => countIn.start(action),
         cancelCountIn: () => countIn.cancel(),
         api,
@@ -807,9 +835,18 @@
         scoreFollow.follow(boundsForTick(tick), loopTargetTop());
     };
     const restoreScoreScrollPolicy = () => scoreFollow.reset();
+    let requestedSeek = null;
+    // AlphaSynth reports floor(elapsed ticks) + 1. Do not save that extra
+    // tick back into the bookmark on every reopen of a paused score.
+    const bookmarkTick = position => {
+        if (!position.isSeek) requestedSeek = null;
+        return requestedSeek && Math.abs(position.currentTick - requestedSeek.position) <= 1
+            ? requestedSeek.position : position.currentTick;
+    };
     let pendingPausedSeek = null;
     const seekBoth = (tick, options = {}) => {
         const position = Number(tick);
+        requestedSeek = { position, user: options.user };
         globalThis.riffloopSyncMonitor?.transition("seek_requested", { tick: position });
         // alphaTab snaps to its last beat when the asynchronous Paused receipt
         // arrives. Preserve an explicit seek issued before that receipt.
@@ -1192,6 +1229,7 @@
         captureSyncSample();
     });
     api.playerPositionChanged.on((position) => {
+        const savedTick = bookmarkTick(position);
         syncMonitor.observePosition(position);
         if (!position.isSeek) playbackProgressAt = performance.now();
         if (!position.isSeek) transport.startDeferredBacking(position.currentTime);
@@ -1206,7 +1244,7 @@
         post("positionChanged", {
             currentTime: position.currentTime,
             totalTime: position.endTime,
-            currentTick: position.currentTick,
+            currentTick: savedTick,
             endTick: position.endTick,
             isSeek: Boolean(position.isSeek),
             originalTempo: Number(position.originalTempo),

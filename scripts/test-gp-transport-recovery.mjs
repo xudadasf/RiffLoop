@@ -6,6 +6,63 @@ const alphaTab = createRequire(import.meta.url)('../RiffLoop/Resources/GpWeb/alp
 const implementation = source.slice(source.indexOf('    const createTransportController ='), source.indexOf('    const backingAligner ='));
 const createTransport = new Function('alphaTab', `${implementation}; return createTransportController;`)(alphaTab);
 
+// Drive the actual start path, with the same 85 BPM and two-tick bookmark
+// that used to skip the first click. Capture only the isolated metronome.
+{
+    const snap = new Function(source.slice(source.indexOf('    const snappedStartTick ='),
+        source.indexOf('    const configureMetronomeEvents')) + ';return snappedStartTick')();
+    const bar = { start: 0, end: 3840, masterBar: {timeSignatureDenominator:4},
+        tempoChanges:[{tick:0,tempo:85}] };
+    const settings = new Function('api','requestedSeek','snappedStartTick','metronomeMasterVolume','committedRange', `
+        const rangeLoopingEnabled=!!committedRange, metronomeSubdivisionFactor=1;
+        return ({${source.slice(source.indexOf('        alignStart: tick'),source.indexOf('        startCountIn: action'))}}).alignStart;
+    `);
+    const output = {sampleRate:44100, ready:{on(f){f();}}, sampleRequest:{on(f){this.fire=f;}},
+        samplesPlayed:{on(){}}, open(){}, pause(){}, resetSamples(){}, activate(){}, play(){},
+        addSamples(samples){this.peak=Math.max(...samples.map(Math.abs));}};
+    const player=new alphaTab.synth.AlphaSynth(output,500);
+    player.loadSoundFont(new Uint8Array(readFileSync(new URL('../RiffLoop/Resources/GpWeb/soundfont/sonivox.sf3',import.meta.url))),false);
+    const midi=new alphaTab.midi.MidiFile();
+    midi.addEvent(new alphaTab.midi.TimeSignatureEvent(0,0,4,2,24,8));
+    midi.addEvent(new alphaTab.midi.TempoChangeEvent(0,705882));
+    midi.addEvent(new alphaTab.midi.EndOfTrackEvent(0,3840));
+    player.loadMidiFile(midi);
+    player.metronomeVolume=1;
+    const api={tickCache:{masterBars:[bar]},playbackSpeed:1,get tickPosition(){return player.tickPosition;},
+        set tickPosition(t){player.tickPosition=t;},play:()=>player.play()};
+    const align=settings(api,null,snap,1,null);
+    for(const corrected of [false,true]){
+        player.stop();player.tickPosition=2;output.peak=null;
+        const transport=createTransport({api,synthApi:{},canUseBacking:()=>false,alignStart:corrected?align:null});
+        transport.play();output.sampleRequest.fire();
+        assert.equal(output.peak>0,corrected);
+    }
+    assert.equal(settings(api,{position:3,user:true},snap,1,null)(4),3);
+    assert.equal(settings(api,null,snap,0,null)(3),3);
+    assert.equal(settings(api,null,snap,1,{startTick:5,endTick:960})(6),5);
+    const bookmark=new Function('requestedSeek',source.slice(source.indexOf('    // AlphaSynth reports'),
+        source.indexOf('    let pendingPausedSeek'))+';return bookmarkTick;');
+    player.stop();
+    for(let i=0,t=0;i<100;i++){
+        player.tickPosition=t;
+        t=bookmark({position:t})({isSeek:true,currentTick:player.tickPosition});
+        assert.equal(t,0);
+    }
+    for(const bpm of [40,60,85,120,180,240])for(const speed of [0.5,0.75,1,1.5,2])
+    for(const denominator of [4,8,16])for(const factor of [1,2,4,8]){
+        const step=3840/denominator/factor;
+        const b={...bar,start:3840,end:5280,masterBar:{timeSignatureDenominator:denominator},
+            tempoChanges:[{tick:3840,tempo:85},{tick:3960,tempo:bpm}]};
+        const limit=Math.min(step===30?2:step/20,bpm*speed*0.16);
+        for(const sign of [-1,1]){
+            const inside=4800+sign*Math.floor(limit),outside=4800+sign*(Math.floor(limit)+1);
+            assert.equal(snap(inside,[b],speed,factor),4800);
+            assert.equal(snap(outside,[b],speed,factor),outside);
+        }
+    }
+    console.log('GP first click, 100 bookmark restores and 360 tempo/meter/subdivision combinations passed');
+}
+
 // The real alphaTab Paused callback snaps back to its last beat. A seek issued
 // before this delayed receipt must be restored after that internal callback.
 {
